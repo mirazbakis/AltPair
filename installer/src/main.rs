@@ -1,8 +1,8 @@
 // altpair: installs AltLoad onto the iPhone it runs on, from a Linux shell on that
 // iPhone (with LocalDevVPN connected), signed with the user's own Apple ID.
 //
-//   1. Pairing file: ~/.altload/rp_pairing_file.plist, or fetched from the
-//      pairing tool over loopback with a 6-digit transfer code.
+//   1. Pairing file: ~/.altload/rp_pairing_file.plist, --pairing-file, or made
+//      here by pairing the iPhone with itself.
 //   2. Apple ID: email and password from the environment or prompts.
 //   3. The IPA: AltLoad's latest release, or --ipa.
 //   4. Install: AltLoad's core signs in, opens the tunnel to this iPhone,
@@ -10,9 +10,11 @@
 
 mod anisette;
 mod args;
+mod bigdigits;
 mod download;
-mod handoff;
 mod net;
+mod pair;
+mod plistfix;
 mod prompts;
 mod session;
 mod summary;
@@ -32,7 +34,6 @@ use download::IpaSource;
 const PAIRING_FILE: &str = "rp_pairing_file.plist";
 const SERVER_ID_FILE: &str = "server_id";
 const TEAM_FILE: &str = "team";
-const PAIRING_TRIES: u32 = 3;
 
 fn main() -> ExitCode {
     let opts = match args::parse_args(std::env::args().skip(1)) {
@@ -82,11 +83,19 @@ fn run(opts: Options) -> Result<(), String> {
     // 1. Pairing file.
     ui::step(1, "Pairing file");
     let pairing = state.join(PAIRING_FILE);
-    if pairing.is_file() && !opts.repair {
+    if let Some(path) = &opts.pairing_file {
+        let bytes = fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
+        if !is_plist_dictionary(&bytes) {
+            return Err(format!("{path} isn't a pairing file."));
+        }
+        save_private(&pairing, &bytes)?;
+        ui::result("Imported");
+    } else if pairing.is_file() && !opts.repair {
         ui::result("Using the saved one");
     } else {
-        fetch_pairing(&pairing)?;
-        ui::result("Saved");
+        let bytes = pair::run(&state.join("pairing.new"))?;
+        save_private(&pairing, &bytes)?;
+        ui::result("Paired");
     }
 
     // 2. Apple ID.
@@ -260,7 +269,7 @@ fn failure_text(e: &str) -> String {
         .replace("Settings › Anisette", "--anisette <url>");
     let lower = e.to_lowercase();
     if lower.contains("pairing file") {
-        format!("{e}\n\nRun altpair --repair to fetch a new pairing file.")
+        format!("{e}\n\nRun altpair --repair to pair again.")
     } else if e.contains("--anisette") {
         e
     } else if lower.contains("anisette") || e.contains("-80045") || e.contains("-45061") {
@@ -302,43 +311,11 @@ fn ask_nonempty(prompt: &str, secret: bool) -> Result<String, String> {
     }
 }
 
-/// Asks for the transfer code and fetches the pairing file, up to three tries.
-fn fetch_pairing(dest: &Path) -> Result<(), String> {
-    ui::note("Enter the 6-digit code the pairing tool shows.");
-    for attempt in 1..=PAIRING_TRIES {
-        let code = loop {
-            let line = term::read_line("      Code: ")
-                .map_err(|e| format!("Couldn't read input: {e}"))?
-                .ok_or("No input. Run altpair in a terminal.")?;
-            match handoff::normalize_code(line.trim()) {
-                Some(code) => break code,
-                None => println!("      The code is 6 digits."),
-            }
-        };
-        let reply = match handoff::fetch(&code) {
-            Ok(r) => r,
-            Err(e) if attempt < PAIRING_TRIES => {
-                ui::note(&e);
-                ui::note("Fix that, then enter the code again.");
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        ui::debug("pairing tool answered");
-        match reply {
-            handoff::Reply::Pairing(bytes) => {
-                if !handoff::is_plist_dictionary(&bytes) {
-                    return Err("The pairing tool sent something that isn't a pairing file.".into());
-                }
-                return save_private(dest, &bytes);
-            }
-            handoff::Reply::Refused if attempt < PAIRING_TRIES => {
-                println!("      That code wasn't accepted. Try again.");
-            }
-            handoff::Reply::Refused => {}
-        }
-    }
-    Err("The pairing tool didn't accept the code. Check the code it shows and run altpair again.".into())
+/// True when the bytes are a plist (XML or binary) whose root is a dictionary.
+fn is_plist_dictionary(bytes: &[u8]) -> bool {
+    plist::Value::from_reader(std::io::Cursor::new(bytes))
+        .map(|v| v.as_dictionary().is_some())
+        .unwrap_or(false)
 }
 
 /// Writes a file only this user can read, replacing any old one in one step.
@@ -394,6 +371,14 @@ mod tests {
         assert_eq!(id, "FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF");
         let id = uuid_v4([0; 16]);
         assert_eq!(id, "00000000-0000-4000-8000-000000000000");
+    }
+
+    #[test]
+    fn plist_check() {
+        let plist = |body: &str| format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">{body}</plist>"#);
+        assert!(is_plist_dictionary(plist("<dict><key>a</key><string>b</string></dict>").as_bytes()));
+        assert!(!is_plist_dictionary(plist("<array/>").as_bytes()));
+        assert!(!is_plist_dictionary(b"not a plist"));
     }
 
     #[test]

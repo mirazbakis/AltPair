@@ -4,8 +4,10 @@
 pub struct Options {
     /// An IPA URL or a local path to install instead of AltLoad's latest release.
     pub ipa: Option<String>,
-    /// Fetch a new pairing file even when one is saved.
+    /// Pair again even when a pairing file is saved.
     pub repair: bool,
+    /// A pairing file made elsewhere, used instead of pairing.
+    pub pairing_file: Option<String>,
     /// An anisette server to try first.
     pub anisette: Option<String>,
     /// A developer team ID to sign with, skipping the choice.
@@ -29,21 +31,22 @@ Usage: altpair [options]
 Installs AltLoad on this iPhone, signed
 with your Apple ID. It needs:
   - LocalDevVPN connected
-  - the pairing tool (altpair.wasm)
-    running in rootshell, to give you
-    a 6-digit transfer code
+  - Developer Mode on (iOS 27), to pair
+    the iPhone with itself
 
-Steps: pairing file, Apple ID, team,
-download, sign and install. A saved
-pairing file and team are reused, so a
-second run is quicker.
+Steps: pair, Apple ID, team, download,
+sign and install. The pairing file and
+team are kept, so a second run is
+quicker.
 
 Options:
   --ipa <url|path>  Install this IPA
                     instead of AltLoad's
                     latest release
-  --repair          Fetch a new pairing
-                    file
+  --repair          Pair again
+  --pairing-file <path>
+                    Use a pairing file
+                    you already have
   --anisette <url>  Anisette server to
                     try first (https)
   --team <ID>       Developer team to
@@ -87,7 +90,7 @@ where
             "--repair" if inline.is_none() => opts.repair = true,
             "--choose-team" if inline.is_none() => opts.choose_team = true,
             "-v" | "--verbose" if inline.is_none() => opts.verbose = true,
-            "--ipa" | "--anisette" | "--team" => {
+            "--ipa" | "--anisette" | "--team" | "--pairing-file" => {
                 let value = match inline {
                     Some(v) => v,
                     None => it.next().ok_or_else(|| format!("{name} needs a value"))?,
@@ -98,6 +101,7 @@ where
                 let slot = match name.as_str() {
                     "--ipa" => &mut opts.ipa,
                     "--team" => &mut opts.team,
+                    "--pairing-file" => &mut opts.pairing_file,
                     _ => &mut opts.anisette,
                 };
                 if slot.is_some() {
@@ -148,6 +152,7 @@ mod tests {
         let want = Options {
             ipa: Some("/tmp/a.ipa".into()),
             repair: true,
+            pairing_file: None,
             anisette: Some("https://ani.example".into()),
             team: None,
             choose_team: false,
