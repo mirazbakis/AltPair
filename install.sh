@@ -2,7 +2,7 @@
 # Installs altpair, then runs it to install AltLoad onto the iPhone this runs on,
 # signed with your own Apple ID.
 #
-# In the Open Minis terminal on the iPhone, with LocalDevVPN connected:
+# In a Linux shell on the iPhone (Open Minis, iSH or ViSH), with LocalDevVPN connected:
 #
 #   wget -qO- https://altload.org/install.sh | sh
 #
@@ -17,7 +17,6 @@
 set -eu
 
 BASE="https://github.com/mirazbakis/AltLoad/releases/latest/download"
-BIN_NAME="altpair-aarch64"
 
 fail() {
     printf 'install.sh: %s\n' "$1" >&2
@@ -32,12 +31,14 @@ TARGET="$BIN_DIR/altpair"
 
 case "$(uname -s)" in
     Linux) ;;
-    *) fail "run this in the Open Minis terminal on the iPhone (this is $(uname -s))." ;;
+    *) fail "run this in a Linux shell app on the iPhone (this is $(uname -s))." ;;
 esac
 
+# iSH emulates a 32-bit PC; Open Minis and ViSH run ARM programs.
 case "$(uname -m)" in
-    aarch64 | arm64) ;;
-    *) fail "altpair runs on 64-bit ARM only (this is $(uname -m))." ;;
+    aarch64 | arm64) BIN_NAME="altpair-aarch64" ;;
+    i?86) BIN_NAME="altpair-i686" ;;
+    *) fail "altpair doesn't run on $(uname -m)." ;;
 esac
 
 # fetch URL FILE: downloads with a connect timeout, an overall limit and retries.

@@ -136,7 +136,7 @@ pub fn two_factor_reply(input: &str, tf: &TwoFactor) -> Result<String, String> {
     if input.is_empty() {
         return Ok("abort".into());
     }
-    if let Some(code) = crate::handoff::normalize_code(&input) {
+    if let Some(code) = normalize_code(&input) {
         if tf.unknown {
             return Err("Choose where to get a code first.".into());
         }
@@ -172,9 +172,23 @@ pub fn two_factor_reply(input: &str, tf: &TwoFactor) -> Result<String, String> {
     })
 }
 
+/// Accepts a 6-digit code, ignoring spaces and dashes typed between digits.
+fn normalize_code(input: &str) -> Option<String> {
+    let code: String = input.chars().filter(|c| !matches!(c, ' ' | '-' | '\t')).collect();
+    (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codes() {
+        assert_eq!(normalize_code("123456").as_deref(), Some("123456"));
+        assert_eq!(normalize_code("123-456").as_deref(), Some("123456"));
+        assert_eq!(normalize_code("12345"), None);
+        assert_eq!(normalize_code("12a456"), None);
+    }
 
     #[test]
     fn cert_choices() {
