@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 # AltLoad's Rust core: Apple ID sign-in, tunnel to this iPhone, signing, install.
 # Pinned to an AltLoad commit; change `rev` to move to a newer core.
-altload_ffi = { git = "https://github.com/mirazbakis/AltLoad", rev = "751f3a59f74cad569be5f7b9f1c8b4b6e81dd393" }
+altload_ffi = { git = "https://github.com/mirazbakis/AltLoad", rev = "df3f09344fa73320d0008d4672e7e4fee6099382" }
 libc = "0.2"
 plist = "1.8"
 serde_json = "1"
