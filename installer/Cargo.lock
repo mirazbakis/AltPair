@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "altload_ffi"
 version = "0.2.0"
-source = "git+https://github.com/mirazbakis/AltLoad?rev=df3f09344fa73320d0008d4672e7e4fee6099382#df3f09344fa73320d0008d4672e7e4fee6099382"
+source = "git+https://github.com/mirazbakis/AltLoad?rev=426e0343a0e37d47137cc33fbb9604c65c62d4e7#426e0343a0e37d47137cc33fbb9604c65c62d4e7"
 dependencies = [
  "aes-gcm",
  "futures-util",
