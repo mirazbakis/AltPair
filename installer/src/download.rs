@@ -6,6 +6,9 @@ use std::time::Duration;
 
 pub const LATEST_IPA: &str = "https://github.com/mirazbakis/AltLoad/releases/latest/download/AltLoad.ipa";
 
+/// The same file on AltLoad's site, for where GitHub's downloads don't answer.
+pub const MIRROR_IPA: &str = "https://altload.org/altpair/AltLoad.ipa";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum IpaSource {
     Url(String),
@@ -84,10 +87,11 @@ pub async fn fetch(
 ) -> Result<(), String> {
     let part = dest.with_extension("part");
     // Only resume within this run; an old .part could be from another release.
+    let known = saved_tag(dest, url);
     let _ = std::fs::remove_file(&part);
     let mut attempt = 1;
     loop {
-        match fetch_once(client, url, dest, &part, &mut progress).await {
+        match fetch_once(client, url, dest, &part, known.as_deref(), &mut progress).await {
             Ok(()) => return Ok(()),
             Err(f) if f.transient && attempt < ATTEMPTS => {
                 on_retry(attempt, &f.msg);
@@ -107,15 +111,22 @@ async fn fetch_once(
     url: &str,
     dest: &Path,
     part: &Path,
+    known: Option<&str>,
     progress: &mut impl FnMut(f64),
 ) -> Result<(), Failure> {
     let have = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
     let mut req = client.get(url);
     if have > 0 {
         req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+    } else if let Some(tag) = known {
+        req = req.header(reqwest::header::IF_NONE_MATCH, tag);
     }
     let mut resp = req.send().await.map_err(|e| Failure::transient(net_error(&e)))?;
     let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED && known.is_some() {
+        return Ok(());
+    }
+    let tag = resp.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_string);
     let resumed = status == reqwest::StatusCode::PARTIAL_CONTENT && have > 0;
     if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         let _ = std::fs::remove_file(part);
@@ -155,7 +166,32 @@ async fn fetch_once(
             return Err(Failure::transient("the download ended early".into()));
         }
     }
-    std::fs::rename(part, dest).map_err(|e| Failure::fatal(format!("Couldn't save {}: {e}", dest.display())))
+    // Out of the way first: a tag must never describe an older file.
+    let _ = std::fs::remove_file(tag_path(dest));
+    std::fs::rename(part, dest).map_err(|e| Failure::fatal(format!("Couldn't save {}: {e}", dest.display())))?;
+    if let Some(tag) = tag {
+        let _ = std::fs::write(tag_path(dest), format!("{url}\n{done}\n{tag}\n"));
+    }
+    Ok(())
+}
+
+/// Whether a whole copy of `url` is already here.
+pub fn has_whole_copy(dest: &Path, url: &str) -> bool {
+    saved_tag(dest, url).is_some()
+}
+
+fn tag_path(dest: &Path) -> PathBuf {
+    dest.with_extension("etag")
+}
+
+/// The ETag of the copy already at `dest`, if it came from `url` and is still whole.
+/// The server then only sends the file when it changed.
+fn saved_tag(dest: &Path, url: &str) -> Option<String> {
+    let text = std::fs::read_to_string(tag_path(dest)).ok()?;
+    let mut lines = text.lines();
+    let (from, size, tag) = (lines.next()?, lines.next()?, lines.next()?);
+    let len = std::fs::metadata(dest).ok()?.len();
+    (from == url && size.parse() == Ok(len) && !tag.is_empty()).then(|| tag.to_string())
 }
 
 /// A short reason for a failed request, with a hint for what to do about it.
@@ -206,6 +242,21 @@ mod tests {
         assert!(with_net_hint("dns error".into()).contains("Wi-Fi"));
         assert!(with_net_hint("invalid peer certificate".into()).contains("ca-certificates"));
         assert_eq!(with_net_hint("boom".into()), "boom");
+    }
+
+    #[test]
+    fn a_saved_copy_must_match() {
+        let dir = std::env::temp_dir().join(format!("altpair-etag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("a.ipa");
+        assert_eq!(saved_tag(&dest, "https://x"), None);
+        std::fs::write(&dest, b"PK12").unwrap();
+        std::fs::write(tag_path(&dest), "https://x\n4\n\"abc\"\n").unwrap();
+        assert_eq!(saved_tag(&dest, "https://x").as_deref(), Some("\"abc\""));
+        assert_eq!(saved_tag(&dest, "https://y"), None);
+        std::fs::write(&dest, b"PK").unwrap();
+        assert_eq!(saved_tag(&dest, "https://x"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

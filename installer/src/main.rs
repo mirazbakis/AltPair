@@ -2,21 +2,27 @@
 // iPhone (with LocalDevVPN connected), signed with the user's own Apple ID.
 //
 //   1. Pairing file: ~/.altload/rp_pairing_file.plist, --pairing-file, or made
-//      here by pairing the iPhone with itself.
+//      here by pairing the iPhone with itself. Developer Mode is checked through it,
+//      and its switch shown in Settings when it's off.
 //   2. Apple ID: email and password from the environment or prompts.
-//   3. The IPA: AltLoad's latest release, or --ipa.
+//   3. The IPA: AltLoad's latest release, or --ipa. Downloaded while 1 and 2 go on,
+//      and kept for the next run.
 //   4. Install: AltLoad's core signs in, opens the tunnel to this iPhone,
-//      signs the app and installs it.
+//      signs the app and installs it. AltLoad gets the pairing file.
 
 mod anisette;
 mod args;
 mod bigdigits;
 mod download;
 mod net;
+mod page;
 mod pair;
+mod phone;
 mod plistfix;
+mod prefetch;
 mod prompts;
 mod session;
+mod shell;
 mod summary;
 mod teams;
 mod term;
@@ -30,6 +36,7 @@ use std::process::ExitCode;
 
 use args::{Command, Options};
 use download::IpaSource;
+use ui::Kind;
 
 const PAIRING_FILE: &str = "rp_pairing_file.plist";
 const SERVER_ID_FILE: &str = "server_id";
@@ -58,30 +65,251 @@ fn main() -> ExitCode {
     // reqwest is built without a default TLS provider; use ring, as the core does.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    match run(opts) {
+    if opts.demo {
+        return demo(&opts);
+    }
+    match state_dir().and_then(|state| guide(opts, &state)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!();
             ui::eprint_wrapped(&e);
-            if !ui::is_verbose() {
-                eprintln!("(--verbose shows more detail)");
-            }
             ExitCode::from(1)
         }
     }
 }
 
-fn run(opts: Options) -> Result<(), String> {
-    let state = state_dir()?;
+/// Runs, and when something goes wrong says what to do and offers to go on from there.
+fn guide(opts: Options, state: &Path) -> Result<(), String> {
+    ui::log(&format!("altpair {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH));
+    open_page(&opts);
+    if opts.doctor {
+        return doctor(state);
+    }
+    let mut login = Login::default();
+    let mut repair = opts.repair;
+    loop {
+        ui::end("");
+        ui::clear_card();
+        let error = match run(&opts, state, &mut login, &mut repair) {
+            Ok(how) => {
+                ui::end(how);
+                save_log(state);
+                // The page asks for the state twice a second; let it see the end.
+                if ui::on_page() {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                }
+                login.wipe();
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        ui::log(&format!("stopped: {error}"));
+        save_log(state);
+        if login.was_refused(&error) {
+            login.wipe();
+        }
+        let (title, what) = plain(&error);
+        ui::end("bad");
+        ui::card(title, &[what.as_str()], &[]);
+        if !ui::on_page() && !term::is_tty(libc::STDIN_FILENO) {
+            return Err(error);
+        }
+        loop {
+            let mut options = vec![("Try again", "t")];
+            if shell::can_copy() {
+                options.push(("Copy the log", "c"));
+            }
+            options.push(("Stop", "q"));
+            let prompt = if shell::can_copy() {
+                "Return: try again. c: copy log. q: stop. "
+            } else {
+                "Return: try again. q: stop. "
+            };
+            let answer = ui::ask(Kind::Choice, "What now?", prompt, &options).ok_or_else(|| error.clone())?;
+            match answer.trim() {
+                "" | "t" => break,
+                "c" => ui::note(if shell::copy(&ui::log_text()) {
+                    "Copied. Paste it where you ask for help."
+                } else {
+                    "Couldn't copy. The log is in ~/.altload/altpair.log"
+                }),
+                "q" => {
+                    ui::note("The log is in ~/.altload/altpair.log");
+                    login.wipe();
+                    return Err("Stopped. Run altpair again to go on from here.".into());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Where the shell app has a browser of its own, the run is shown there.
+fn open_page(opts: &Options) {
+    if opts.terminal || !(opts.page || shell::can_open()) {
+        return;
+    }
+    match page::start() {
+        Ok(url) if opts.page || shell::open(&url) => {
+            if !shell::can_open() {
+                println!("{url}");
+            }
+            ui::use_page();
+            if shell::can_open() {
+                // Swiped away? Return brings it back.
+                println!("Closed the page? Press return here.");
+                std::thread::spawn(move || {
+                    while let Ok(Some(_)) = term::read_line("") {
+                        shell::open(&url);
+                    }
+                });
+            }
+        }
+        Ok(_) => {}
+        Err(e) => ui::log(&format!("page: {e}")),
+    }
+}
+
+fn save_log(state: &Path) {
+    let _ = save_private(&state.join("altpair.log"), ui::log_text().as_bytes());
+}
+
+/// Who signs in. Kept in memory between tries, never on disk.
+#[derive(Default)]
+struct Login {
+    apple_id: String,
+    password: String,
+}
+
+impl Login {
+    fn ask(&mut self) -> Result<(), String> {
+        let from = |name: &str| std::env::var(name).unwrap_or_default();
+        if self.apple_id.is_empty() {
+            self.apple_id = match from("ALTPAIR_APPLE_ID").trim() {
+                "" => ask_nonempty(Kind::Text, "What's your Apple ID email?", "      Email: ")?.trim().to_string(),
+                given => given.to_string(),
+            };
+        }
+        if self.password.is_empty() {
+            self.password = match from("ALTPAIR_PASSWORD") {
+                p if !p.is_empty() => p,
+                _ => ask_nonempty(Kind::Secret, "What's your Apple ID password?", "      Password: ")?,
+            };
+        }
+        Ok(())
+    }
+
+    /// Whether the error means these shouldn't be tried again as they are.
+    fn was_refused(&self, error: &str) -> bool {
+        let e = error.to_lowercase();
+        ["password", "apple id is locked", "sign-in failed", "cancelled"].iter().any(|s| e.contains(s))
+    }
+
+    fn wipe(&mut self) {
+        term::wipe(&mut self.password);
+        self.apple_id.clear();
+    }
+}
+
+/// Makes sure the iPhone can be reached and Developer Mode is on.
+fn doctor(state: &Path) -> Result<(), String> {
+    net::wait_for_vpn();
+    ui::result("LocalDevVPN is on");
+    ui::busy("Checking the internet…");
+    if !phone::online() {
+        return Err("Can't reach Apple. Check Wi-Fi or mobile data.".into());
+    }
+    ui::result("Apple answers");
+    let pairing = state.join(PAIRING_FILE);
+    if !pairing.is_file() {
+        ui::note("Not paired yet. Run altpair to pair.");
+        ui::end("wait");
+        return Ok(());
+    }
+    ui::busy("Checking your iPhone…");
+    match phone::check(&pairing) {
+        phone::Status::Ready => ui::result("Your iPhone answers, and Developer Mode is on"),
+        phone::Status::DeveloperModeOff { shown } => developer_mode_card(shown),
+        phone::Status::PairAgain => ui::note("This pairing no longer works. Run altpair --repair."),
+        phone::Status::Refused => ui::note("Your iPhone refuses the connection. Turn LocalDevVPN off and on. On mobile data, run altpair and follow its steps."),
+        phone::Status::Failed(e) => return Err(e),
+    }
+    ui::end("wait");
+    Ok(())
+}
+
+fn developer_mode_card(shown: bool) {
+    let first = if shown {
+        "It's off, so I just made its switch appear in Settings. Open Settings again and turn it on."
+    } else {
+        "It's off. Open Settings and turn it on."
+    };
+    ui::card(
+        "Turn on Developer Mode",
+        &[
+            first,
+            "Your iPhone restarts. After it does, tap Turn On, connect LocalDevVPN and run altpair again. Your pairing is saved.",
+        ],
+        &["Settings", "Privacy & Security", "Developer Mode", "Turn the switch on"],
+    );
+}
+
+/// On mobile data iOS only takes the link in Airplane Mode, but one opened then stays.
+fn mobile_data(pairing: &Path) -> Result<(), String> {
+    ui::card("Is this iPhone on Wi-Fi?", &["It refuses the link it needs. That's normal on mobile data."], &[]);
+    let answer = ui::ask(
+        Kind::Choice,
+        "Pick one",
+        "      w for Wi-Fi, m for mobile data: ",
+        &[("Mobile data", "m"), ("Wi-Fi", "w")],
+    );
+    if !answer.ok_or("No input.")?.trim().eq_ignore_ascii_case("m") {
+        return Err("refused: turn LocalDevVPN off and on".into());
+    }
+    ui::card(
+        "Turn on Airplane Mode",
+        &["Swipe down from the top right corner and tap the airplane. Leave LocalDevVPN connected. This goes on by itself."],
+        &["Control Center", "Airplane Mode on"],
+    );
+    ui::busy("Waiting for Airplane Mode…");
+    let limit = std::time::Duration::from_secs(300);
+    if !phone::wait_for(limit, || !phone::online() && phone::check(pairing) == phone::Status::Ready) {
+        return Err("The link didn't open in Airplane Mode. Turn LocalDevVPN off and on, or use Wi-Fi.".into());
+    }
+    ui::card(
+        "Turn Airplane Mode off",
+        &["Linked. Now tap the airplane again, so your iPhone is back online."],
+        &["Control Center", "Airplane Mode off"],
+    );
+    ui::busy("Waiting for the internet…");
+    if !phone::wait_for(limit, phone::online) {
+        return Err("Still no internet. Turn Airplane Mode off and try again.".into());
+    }
+    ui::clear_card();
+    ui::result("Linked on mobile data");
+    Ok(())
+}
+
+/// Returns how it ended: "ok" when AltLoad was installed, "wait" when the iPhone has to
+/// restart first.
+fn run(opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Result<&'static str, String> {
     ui::debug(&format!("altpair {}, state in {}", env!("CARGO_PKG_VERSION"), state.display()));
+    net::wait_for_vpn();
 
-    // Before anything slow: is the route back to this iPhone there?
-    println!("Checking LocalDevVPN…");
-    net::check_vpn()?;
-    ui::result("Connected");
+    // The download and the anisette check don't need the user, so they run meanwhile.
+    let source = download::ipa_source(opts.ipa.as_deref().unwrap_or(download::LATEST_IPA));
+    let dest = state.join("downloads").join("AltLoad.ipa");
+    let wanted = match &source {
+        IpaSource::Url(url) => Some((url.clone(), dest.clone())),
+        IpaSource::Path(path) => {
+            download::looks_like_zip(path)?;
+            None
+        }
+    };
+    let mut prefetch = prefetch::start(opts.anisette.clone(), wanted)?;
 
-    // 1. Pairing file.
-    ui::step(1, "Pairing file");
+    // 1. Pairing, and what it can tell about the iPhone.
+    ui::step(1, "Pair your iPhone");
     let pairing = state.join(PAIRING_FILE);
     if let Some(path) = &opts.pairing_file {
         let bytes = fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
@@ -90,175 +318,235 @@ fn run(opts: Options) -> Result<(), String> {
         }
         save_private(&pairing, &bytes)?;
         ui::result("Imported");
-    } else if pairing.is_file() && !opts.repair {
-        ui::result("Using the saved one");
+    } else if pairing.is_file() && !*repair {
+        ui::result("Already paired");
     } else {
-        let bytes = pair::run(&state.join("pairing.new"))?;
-        save_private(&pairing, &bytes)?;
-        ui::result("Paired");
+        pair_now(state, &pairing)?;
+        *repair = false;
+    }
+    // Usually quick. The user goes on meanwhile if it isn't.
+    ui::busy("Checking your iPhone…");
+    let checking = phone::check_in_background(&pairing);
+    let mut status = checking.recv_timeout(std::time::Duration::from_secs(8)).ok();
+    if status == Some(phone::Status::PairAgain) && opts.pairing_file.is_none() {
+        ui::note("This iPhone forgot the pairing, so let's pair again.");
+        pair_now(state, &pairing)?;
+        status = Some(phone::check(&pairing));
+    }
+    if let Some(phone::Status::DeveloperModeOff { shown }) = status {
+        return developer_mode_off(shown);
     }
 
     // 2. Apple ID.
-    ui::step(2, "Apple ID");
-    let apple_id = match std::env::var("ALTPAIR_APPLE_ID") {
-        Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
-        _ => ask_nonempty("      Email: ", false)?,
-    };
-    let password = match std::env::var("ALTPAIR_PASSWORD") {
-        Ok(v) if !v.is_empty() => v,
-        _ => ask_nonempty("      Password: ", true)?,
-    };
-    ui::result(&format!("Using {apple_id}"));
+    ui::step(2, "Sign in");
+    login.ask()?;
+    ui::result("Thanks");
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| format!("Couldn't start: {e}"))?;
-    let client = download::client()?;
-    let mut anisette: Option<String> = None;
-
-    // 3. Developer team.
-    ui::step(3, "Developer team");
-    let team = choose_team(&opts, &state, &apple_id, &password, &rt, &client, &mut anisette)?;
-
-    // 4. The IPA.
-    ui::step(4, "Download AltLoad");
-    let source = download::ipa_source(opts.ipa.as_deref().unwrap_or(download::LATEST_IPA));
+    // 3. The IPA, usually here by now.
+    ui::step(3, "Download AltLoad");
     let ipa = match source {
         IpaSource::Path(path) => {
-            download::looks_like_zip(&path)?;
             ui::result("Using the local file");
             fs::canonicalize(&path).unwrap_or(path)
         }
         IpaSource::Url(url) => {
-            let dest = state.join("downloads").join("AltLoad.ipa");
             let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
-            let fetched = rt.block_on(download::fetch(
-                &client,
-                &url,
-                &dest,
-                |f| progress.write("Downloading", f),
-                |attempt, why| {
-                    println!();
-                    ui::note(&format!("{why}"));
-                    ui::note(&format!("Trying again ({}/{})…", attempt + 1, download::ATTEMPTS));
-                },
-            ));
+            let mut fetched = prefetch.ipa(&mut progress);
             progress.close();
+            if let Err(why) = &fetched {
+                // iOS may have suspended this app while the user was in Settings.
+                ui::note(why);
+                ui::note("Trying again…");
+                prefetch = prefetch::start(opts.anisette.clone(), Some((url, dest.clone())))?;
+                let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
+                fetched = prefetch.ipa(&mut progress);
+                progress.close();
+            }
             fetched?;
             download::looks_like_zip(&dest)?;
             let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-            ui::result(&format!("Downloaded ({:.1} MB)", size as f64 / 1_000_000.0));
+            ui::result(&format!("Ready ({:.1} MB)", size as f64 / 1_000_000.0));
             dest
         }
     };
+    let anisette = prefetch.anisette()?;
 
-    // 5. Install.
-    ui::step(5, "Install");
-    let anisette = match anisette {
-        Some(list) => list,
-        None => rt.block_on(anisette::sign_in_list(&client, opts.anisette.as_deref())),
+    // 4. Install. Asks for the team when there are several and none is saved.
+    ui::step(4, "Install");
+    if status.is_none() {
+        ui::busy("Checking your iPhone…");
+        status = checking.recv().ok();
+    }
+    match status {
+        Some(phone::Status::DeveloperModeOff { shown }) => return developer_mode_off(shown),
+        Some(phone::Status::Refused) if phone::online() => mobile_data(&pairing)?,
+        Some(phone::Status::PairAgain) => {
+            *repair = opts.pairing_file.is_none();
+            return Err("This iPhone no longer accepts the pairing file.".into());
+        }
+        _ => {}
+    }
+    let saved_team = state.join(TEAM_FILE);
+    let team = match &opts.team {
+        Some(id) => id.clone(),
+        None if opts.choose_team => String::new(),
+        None => fs::read_to_string(&saved_team)
+            .ok()
+            .and_then(|t| teams::parse_saved(&t, &login.apple_id))
+            .unwrap_or_default(),
     };
-    drop(rt);
-    let req = session::Request {
-        apple_id,
-        password,
+    let app = session::run(session::Request {
+        apple_id: login.apple_id.clone(),
+        password: login.password.clone(),
         anisette,
         pairing_file: pairing.to_string_lossy().into_owned(),
         ipa: ipa.to_string_lossy().into_owned(),
-        server_id: server_id(&state)?,
+        server_id: server_id(state)?,
         team: team.clone(),
-    };
-    match session::run(req) {
-        Ok(app) => {
-            let name = if app.app_name.is_empty() { "AltLoad".to_string() } else { app.app_name };
-            let shown = if app.app_version.is_empty() { name.clone() } else { format!("{name} {}", app.app_version) };
-            ui::result("Done");
-            println!();
-            ui::print_wrapped(&format!("Installed {name}."));
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let used = teams::from_details(&app.details);
-            let (label, free) = match &used {
-                Some((t, _)) => (t.label(), Some(t.kind == "free").filter(|_| t.kind != "unknown")),
-                None => (app.team_id.clone(), None),
-            };
-            if let Some((_, Some(note))) = &used {
-                ui::print_wrapped(note);
-            } else if let Some((t, _)) = &used {
-                if !team.is_empty() && !t.id.eq_ignore_ascii_case(&team) {
-                    ui::print_wrapped(&format!("Team {team} wasn't found, so {} was used.", t.id));
-                }
-            }
-            for line in summary::lines(&shown, &label, free, app.expiration_unix, now) {
-                ui::print_wrapped(&line);
-            }
-            println!();
-            ui::print_wrapped(
-                "Trust your Apple ID in Settings › General › VPN & Device Management, then open AltLoad.",
-            );
-            Ok(())
+    })
+    .map_err(|e| failure_text(&e))?;
+
+    // AltLoad itself starts out paired; another IPA has no use for this.
+    if app.bundle_id.starts_with("com.mirazbakis.altload") {
+        ui::busy("Setting up AltLoad…");
+        match phone::hand_over(&pairing, &app.bundle_id, &app.udid) {
+            Ok(()) => ui::log("pairing handed over"),
+            Err(e) => ui::log(&format!("hand over: {e}")),
         }
-        Err(e) => Err(failure_text(&e)),
+    }
+    finish(&app, &team, opts, &saved_team, &login.apple_id);
+    Ok("ok")
+}
+
+fn pair_now(state: &Path, pairing: &Path) -> Result<(), String> {
+    let awake = shell::Awake::start(state);
+    if awake.plays() {
+        ui::note("A silent player keeps this app running. Leave it open.");
+    }
+    let bytes = pair::run(&state.join("pairing.new"))?;
+    save_private(pairing, &bytes)?;
+    ui::clear_card();
+    ui::result("Paired");
+    Ok(())
+}
+
+/// Not a failure: the rest has to wait for a restart.
+fn developer_mode_off(shown: bool) -> Result<&'static str, String> {
+    developer_mode_card(shown);
+    Ok("wait")
+}
+
+fn finish(app: &session::Installed, team: &str, opts: &Options, saved_team: &Path, apple_id: &str) {
+    let name = if app.app_name.is_empty() { "AltLoad" } else { app.app_name.as_str() };
+    let shown = if app.app_version.is_empty() { name.to_string() } else { format!("{name} {}", app.app_version) };
+    ui::result("Done");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let used = teams::from_details(&app.details);
+    if let (None, Some((t, _))) = (&opts.team, &used) {
+        // Not fatal: the choice is only a shortcut for next time.
+        let _ = save_private(saved_team, teams::saved_text(&t.id, apple_id).as_bytes());
+    }
+    let (label, free) = match &used {
+        Some((t, _)) => (t.label(), Some(t.kind == "free").filter(|_| t.kind != "unknown")),
+        None => (app.team_id.clone(), None),
+    };
+    if let Some((_, Some(note))) = &used {
+        ui::note(note);
+    } else if let Some((t, _)) = &used {
+        if !team.is_empty() && !t.id.eq_ignore_ascii_case(team) {
+            ui::note(&format!("Team {team} wasn't found, so {} was used.", t.id));
+        }
+    }
+    for line in summary::lines(&shown, &label, free, app.expiration_unix, now) {
+        ui::note(&line);
+    }
+    finished_card();
+}
+
+fn finished_card() {
+    ui::card(
+        "Last thing: trust your Apple ID",
+        &["Tap your email there, then Trust. Then open AltLoad from your Home Screen."],
+        &["Settings", "General", "VPN & Device Management", "Your Apple ID", "Trust"],
+    );
+}
+
+/// A title and one plain instruction for an error.
+fn plain(error: &str) -> (&'static str, String) {
+    let e = error.to_lowercase();
+    let say = |s: &str| s.to_string();
+    if e.contains("is locked") {
+        ("Your Apple ID is locked", say("Unlock it at iforgot.apple.com, then try again."))
+    } else if e.contains("paused sign-ins") || e.contains("too many requests") {
+        ("Wait a little", error.lines().next().unwrap_or_default().to_string())
+    } else if e.contains("password") {
+        ("Apple didn't accept that", say("Check your email and password and try again. If they're right, wait a few minutes first."))
+    } else if e.contains("anisette") || e.contains("sign-in failed") {
+        ("Sign-in didn't work", say("Wait a few minutes and try again."))
+    } else if e.contains("no longer accepts") || e.contains("pairing file") {
+        ("Let's pair again", say("Try again, and pair your iPhone when asked."))
+    } else if e.contains("certificate limit") || e.contains("too many certificates") {
+        ("No certificates left", say("Try again and choose one to replace."))
+    } else if e.contains("app id") && (e.contains("limit") || e.contains("available")) {
+        ("Apple's weekly limit", say("A free Apple ID can only make 10 App IDs a week. Try again in a few days, or use another Apple ID."))
+    } else if e.contains("no internet") || e.contains("dns") || e.contains("download") || e.contains("unreachable") {
+        ("No internet", say("Check Wi-Fi or mobile data, then try again."))
+    } else if e.contains("refused") || e.contains("tunnel") || e.contains("rsd ") || e.contains("link didn't open") {
+        ("Can't reach your iPhone", say("Open LocalDevVPN, turn it off and on, then try again. Turn off other VPNs."))
+    } else if e.contains("cancelled") || e.contains("no input") {
+        ("Stopped", say("Nothing was changed. Try again when you're ready."))
+    } else {
+        ("Something went wrong", error.lines().next().unwrap_or_default().to_string())
     }
 }
 
-/// Picks the developer team: `--team`, the saved choice, or a list to choose from
-/// (one extra sign-in). Returns the team ID, or "" for the account's first team.
-fn choose_team(
-    opts: &Options,
-    state: &Path,
-    apple_id: &str,
-    password: &str,
-    rt: &tokio::runtime::Runtime,
-    client: &reqwest::Client,
-    anisette: &mut Option<String>,
-) -> Result<String, String> {
-    let saved_path = state.join(TEAM_FILE);
-    if let Some(id) = &opts.team {
-        ui::result(&format!("Using {id}"));
-        return Ok(id.clone());
+/// A made-up run through every screen, without an iPhone.
+fn demo(opts: &Options) -> ExitCode {
+    let pause = |s| std::thread::sleep(std::time::Duration::from_millis(s));
+    open_page(opts);
+    ui::card("Turn on LocalDevVPN", &["Open the LocalDevVPN app, tap Connect, then come back here. This goes on by itself."], &["LocalDevVPN", "Connect"]);
+    ui::busy("Waiting for LocalDevVPN…");
+    pause(4000);
+    ui::step(1, "Pair your iPhone");
+    ui::card(
+        "Pair your iPhone",
+        &["Open the Settings app and tap these, in order. The last one is at the very bottom."],
+        &["Settings", "Privacy & Security", "Developer Mode", "Pair with AltLoad"],
+    );
+    ui::busy("Waiting for your iPhone…");
+    pause(5000);
+    ui::code_card("Type this code in Settings", &["Go back to Settings and type these 6 numbers."], "482913");
+    pause(5000);
+    ui::step(2, "Sign in");
+    let mut login = Login::default();
+    let _ = login.ask();
+    login.wipe();
+    ui::step(3, "Download AltLoad");
+    let mut p = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
+    for i in 0..=20 {
+        p.write("Downloading", f64::from(i) / 20.0);
+        pause(100);
     }
-    if !opts.choose_team {
-        let saved = fs::read_to_string(&saved_path).ok().and_then(|t| teams::parse_saved(&t, apple_id));
-        if let Some(id) = saved {
-            ui::result(&format!("Using {id} (--choose-team to change)"));
-            return Ok(id);
-        }
-    }
-    ui::note("Looking up your teams. You may be asked for a code.");
-    let list = rt.block_on(anisette::sign_in_list(client, opts.anisette.as_deref()));
-    *anisette = Some(list.clone());
-    let json = session::account_overview(apple_id.to_string(), password.to_string(), list, String::new())
-        .map_err(|e| failure_text(&e))?;
-    let found = teams::from_overview(&json);
-    ui::debug(&format!("{} team(s) on this Apple ID", found.len()));
-    let chosen = match found.len() {
-        0 => return Ok(String::new()),
-        1 => &found[0],
-        n => {
-            ui::note(&format!("This Apple ID has {n} teams:"));
-            for (i, t) in found.iter().enumerate() {
-                println!("{}", ui::fit(&format!("      {}. {}", i + 1, t.label()), ui::WIDTH));
-            }
-            ui::note("Number or team ID. Return for 1.");
-            loop {
-                let line = term::read_line("      Team [1]: ")
-                    .map_err(|e| format!("Couldn't read input: {e}"))?
-                    .ok_or("No input. Run altpair in a terminal, or pass --team <ID>.")?;
-                match teams::parse_choice(&line, &found) {
-                    Ok(i) => break &found[i],
-                    Err(e) => ui::note(&e),
-                }
-            }
-        }
-    };
-    ui::result(&format!("Using {}", chosen.label()));
-    // Not fatal: the choice is only a shortcut for next time.
-    let _ = save_private(&saved_path, teams::saved_text(&chosen.id, apple_id).as_bytes());
-    Ok(chosen.id.clone())
+    p.close();
+    ui::step(4, "Install");
+    let _ = ui::ask(Kind::Code, "Type the 6-digit code from Apple", "      Two-factor code: ", &[("Send a new code", "r"), ("Text it to ••• 12", "s1")]);
+    ui::end("bad");
+    let (title, what) = plain("Couldn't open a tunnel to this device");
+    ui::card(title, &[what.as_str()], &[]);
+    let _ = ui::ask(Kind::Choice, "What now?", "Return: try again. ", &[("Try again", "t"), ("Copy the log", "c"), ("Stop", "q")]);
+    ui::end("");
+    ui::clear_card();
+    ui::busy("Installing…");
+    pause(2500);
+    ui::note("App: AltLoad 2.0.0");
+    ui::note("Free Apple IDs last 7 days.");
+    finished_card();
+    ui::end("ok");
+    pause(60_000);
+    ExitCode::SUCCESS
 }
 
 /// Adds a hint to failures the user can act on from here. The core's messages
@@ -299,13 +587,10 @@ fn state_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn ask_nonempty(prompt: &str, secret: bool) -> Result<String, String> {
+fn ask_nonempty(kind: Kind, label: &str, prompt: &str) -> Result<String, String> {
     loop {
-        let line = if secret { term::read_secret(prompt) } else { term::read_line(prompt) }
-            .map_err(|e| format!("Couldn't read input: {e}"))?
-            .ok_or("No input. Run altpair in a terminal.")?;
-        let value = if secret { line } else { line.trim().to_string() };
-        if !value.is_empty() {
+        let value = ui::ask(kind, label, prompt, &[]).ok_or("No input. Run altpair in a terminal.")?;
+        if !value.trim().is_empty() {
             return Ok(value);
         }
     }
@@ -379,6 +664,15 @@ mod tests {
         assert!(is_plist_dictionary(plist("<dict><key>a</key><string>b</string></dict>").as_bytes()));
         assert!(!is_plist_dictionary(plist("<array/>").as_bytes()));
         assert!(!is_plist_dictionary(b"not a plist"));
+    }
+
+    #[test]
+    fn errors_are_told_plainly() {
+        assert_eq!(plain("Apple ID sign-in failed: Apple turned down … check your Apple ID and password").0, "Apple didn't accept that");
+        assert_eq!(plain("Apple says this Apple ID is locked. …password").0, "Your Apple ID is locked");
+        assert_eq!(plain("Couldn't open a tunnel to this device").0, "Can't reach your iPhone");
+        assert_eq!(plain("This iPhone no longer accepts the pairing file.").0, "Let's pair again");
+        assert_eq!(plain("odd\nmore"), ("Something went wrong", "odd".to_string()));
     }
 
     #[test]

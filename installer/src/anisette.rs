@@ -11,7 +11,6 @@
 
 use std::time::Duration;
 
-use crate::ui;
 
 pub const BUILT_IN: [&str; 10] = [
     "https://ani.jkcoxson.com",
@@ -89,37 +88,66 @@ async fn is_alive(client: reqwest::Client, address: String) -> bool {
         .unwrap_or(false)
 }
 
-/// Checks the candidates in parallel and returns the list the core takes:
-/// server URLs separated by newlines, best first. When none answer, waits a
-/// moment and checks once more before falling back to the first few.
+/// How many answering servers are enough: the core tries two per sign-in.
+const ENOUGH: usize = 2;
+/// How long better-placed servers get once enough have answered.
+const GRACE: Duration = Duration::from_millis(700);
+
+/// True when waiting longer can't change which servers come first. `None` is a
+/// server that hasn't answered yet.
+fn settled(answers: &[Option<bool>]) -> bool {
+    let mut alive = 0;
+    for answer in answers {
+        match answer {
+            None => return false,
+            Some(true) => alive += 1,
+            Some(false) => {}
+        }
+        if alive == ENOUGH {
+            return true;
+        }
+    }
+    true
+}
+
+async fn check(client: &reqwest::Client, candidates: &[String]) -> Vec<bool> {
+    let mut checks = tokio::task::JoinSet::new();
+    for (i, address) in candidates.iter().cloned().enumerate() {
+        let client = client.clone();
+        checks.spawn(async move { (i, is_alive(client, address).await) });
+    }
+    let mut answers = vec![None; candidates.len()];
+    let mut deadline = None;
+    while !settled(&answers) {
+        let next = match deadline {
+            Some(at) => tokio::time::timeout_at(at, checks.join_next()).await.ok().flatten(),
+            None => checks.join_next().await,
+        };
+        match next {
+            Some(Ok((i, ok))) => answers[i] = Some(ok),
+            Some(Err(_)) => continue,
+            None => break,
+        }
+        if deadline.is_none() && answers.iter().filter(|a| **a == Some(true)).count() >= ENOUGH {
+            deadline = Some(tokio::time::Instant::now() + GRACE);
+        }
+    }
+    // The checks still running are dropped with the set.
+    answers.into_iter().map(|a| a == Some(true)).collect()
+}
+
+/// Checks the candidates in parallel, until the two that will be used are known, and
+/// returns the list the core takes: server URLs separated by newlines, best first.
+/// When none answer, waits a moment and checks once more before falling back to the
+/// first few. Prints nothing, as it runs behind the questions.
 pub async fn sign_in_list(client: &reqwest::Client, pinned: Option<&str>) -> String {
     let candidates = candidates(pinned);
-    let mut alive = vec![false; candidates.len()];
-    for round in 1..=2 {
-        let checks: Vec<_> = candidates
-            .iter()
-            .map(|a| tokio::spawn(is_alive(client.clone(), a.clone())))
-            .collect();
-        alive.clear();
-        for check in checks {
-            alive.push(check.await.unwrap_or(false));
-        }
-        for (a, ok) in candidates.iter().zip(&alive) {
-            ui::debug(&format!("anisette {a}: {}", if *ok { "answers" } else { "no answer" }));
-        }
-        if alive.iter().any(|ok| *ok) {
-            break;
-        }
-        if round == 1 {
-            ui::note("No anisette server answered. Trying again…");
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
+    let mut alive = check(client, &candidates).await;
+    if !alive.contains(&true) {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        alive = check(client, &candidates).await;
     }
-    let picked = pick(&candidates, &alive, pinned);
-    if !alive.iter().any(|ok| *ok) {
-        ui::note("Still none. Trying the first ones anyway. Check your connection.");
-    }
-    picked.join("\n")
+    pick(&candidates, &alive, pinned).join("\n")
 }
 
 #[cfg(test)]
@@ -133,6 +161,16 @@ mod tests {
         assert_eq!(c[0], BUILT_IN[0]);
         let alive = [false, true, false, true, true, true, true, false];
         assert_eq!(pick(&c, &alive, None), vec![c[1].clone(), c[3].clone(), c[4].clone(), c[5].clone()]);
+    }
+
+    #[test]
+    fn stops_once_the_first_two_are_known() {
+        let (y, n, w) = (Some(true), Some(false), None);
+        assert!(settled(&[y, y, w, w]));
+        assert!(settled(&[n, y, n, y, w]));
+        assert!(settled(&[n, n, y]));
+        assert!(!settled(&[w, y, y]));
+        assert!(!settled(&[y, n, w]));
     }
 
     #[test]

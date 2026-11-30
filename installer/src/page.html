@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer">
+<title>altpair</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#000;color:#fff;font:17px/1.45 -apple-system,system-ui,sans-serif;padding:calc(20px + env(safe-area-inset-top)) 18px 40px;max-width:560px;margin:auto}
+h1{font-size:30px;margin:0 0 2px;letter-spacing:-.02em}.sub{color:#98989f;margin:0 0 20px}
+.steps{display:flex;gap:6px;margin-bottom:22px}.steps div{flex:1}
+.steps i{display:block;height:5px;border-radius:3px;background:#2a2a2e}.steps .on i{background:#86ead8}.steps .ok i{background:#fff}
+.steps span{display:block;font-size:12px;color:#77777f;margin-top:6px}.steps .on span,.steps .ok span{color:#fff}
+.card{border:1px solid #2a2a2e;border-radius:20px;padding:20px;margin-bottom:14px;background:#0b0b0d}
+.card h2{margin:0 0 8px;font-size:22px;letter-spacing:-.01em}.card p{margin:0 0 10px;color:#d0d0d6}
+.row{display:flex;align-items:center;gap:12px;padding:13px 14px;background:#1c1c1f;border-bottom:1px solid #2c2c30}
+.row:first-child{border-radius:12px 12px 0 0}.row:last-child{border:0;border-radius:0 0 12px 12px}.row:only-child{border-radius:12px}
+.row b{flex:none;width:26px;height:26px;border-radius:50%;background:#fff;color:#000;text-align:center;line-height:26px;font-size:14px}
+.row span{flex:1;min-width:0}.row:after{content:"›";color:#6a6a70;font-size:22px;line-height:1}.row:last-child{background:#10302b}
+.walk{margin:6px 0 12px}
+.code{font:700 44px/1 ui-monospace,Menlo,monospace;letter-spacing:.14em;text-align:center;padding:20px 0 14px;color:#86ead8}
+button{display:block;width:100%;min-height:52px;border:0;border-radius:26px;background:#fff;color:#000;font:600 17px -apple-system,system-ui,sans-serif;margin-top:10px;padding:8px 16px}
+button.alt{background:#1c1c1f;color:#fff}button:active{opacity:.7}button:disabled{opacity:.4}
+input{width:100%;min-height:54px;font:inherit;font-size:19px;background:#1c1c1f;color:#fff;border:1px solid #3a3a3f;border-radius:14px;padding:0 16px}
+input.digits{text-align:center;font:600 30px ui-monospace,Menlo,monospace;letter-spacing:.25em}
+:focus-visible{outline:2px solid #86ead8;outline-offset:2px}
+.bar{height:8px;border-radius:4px;background:#2a2a2e;overflow:hidden;margin-top:12px}.bar i{display:block;height:100%;background:#86ead8;transition:width .3s}
+.bar.any i{width:30%;animation:s 1.2s infinite ease-in-out}@keyframes s{from{margin-left:-30%}to{margin-left:100%}}
+.notes{color:#98989f;font-size:15px}.notes p{margin:4px 0}.bad{border-color:#7a2b2b}.good{border-color:#2c6b60}
+summary{color:#98989f;padding:10px 0}pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 ui-monospace,Menlo,monospace;color:#98989f}
+.privacy{font-size:14px;color:#98989f;margin-top:10px}[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){.bar.any i{animation:none;width:100%}}
+</style></head><body>
+<h1 id="title">AltLoad Installation</h1><p class="sub" id="sub">Do what the box says. altpair does the rest.</p>
+<div class="steps" id="steps"></div><div id="main" aria-live="polite"></div><div class="notes" id="notes"></div>
+<details><summary>Show details</summary><pre id="log"></pre></details>
+<script>
+"use strict";
+const base=location.pathname.replace(/\/$/,""),$=i=>document.getElementById(i);
+let seen="",last=Date.now(),away=false;
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+async function send(id,value){for(const b of document.querySelectorAll("#main button"))b.disabled=true;
+ try{await fetch(base+"/answer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id,value})})}catch(e){}}
+function ask(card,a){
+ if(a.kind==="text"||a.kind==="secret"||a.kind==="code"){
+  const f=el("form"),i=el("input");i.setAttribute("aria-label",a.label);
+  if(a.kind==="text"){i.type="email";i.autocomplete="username"}
+  if(a.kind==="secret"){i.type="password";i.autocomplete="current-password"}
+  if(a.kind==="code"){i.inputMode="numeric";i.autocomplete="one-time-code";i.maxLength=6;i.className="digits";
+   i.oninput=()=>{i.value=i.value.replace(/\D/g,"");if(i.value.length===6)f.requestSubmit()}}
+  i.autocapitalize="off";i.spellcheck=false;
+  const b=el("button","","Continue");f.append(i,b);let sent=false;
+  f.onsubmit=e=>{e.preventDefault();if(i.value.trim()&&!sent){sent=true;send(a.id,i.value)}};
+  card.append(f);setTimeout(()=>i.focus(),50);
+  if(a.kind==="secret")card.append(el("p","privacy","Your password goes to Apple only. It is never saved."))}
+ (a.options||[]).forEach((o,n)=>{const b=el("button",n||a.kind!=="choice"?"alt":"",o.label);b.onclick=()=>send(a.id,o.value);card.append(b)});
+}
+function draw(s){
+ const st=$("steps");st.replaceChildren();
+ s.steps.forEach((n,i)=>{const d=el("div",i+1<s.step||s.end==="ok"?"ok":i+1===s.step?"on":"");d.append(el("i"),el("span","",n));st.append(d)});
+ const m=$("main");m.replaceChildren();
+ if(s.end==="ok"){$("title").textContent="All done";$("sub").textContent="AltLoad is on your iPhone."}
+ else if(s.end==="wait"){$("title").textContent="Almost there";$("sub").textContent="Do this, then run altpair again."}
+ else{$("title").textContent="AltLoad Installation";$("sub").textContent="Do what the box says. altpair does the rest."}
+ const c=s.card;
+ if(c||s.ask||s.stage){
+  const k=el("div","card"+(s.end==="bad"?" bad":s.end==="ok"?" good":""));
+  if(c){k.append(el("h2","",c.title));c.lines.forEach(l=>k.append(el("p","",l)));
+   if(c.path.length){const w=el("div","walk");c.path.forEach((p,i)=>{const r=el("div","row");r.append(el("b","",i+1),el("span","",p));w.append(r)});k.append(w)}
+   if(c.code)k.append(el("div","code",c.code))}
+  if(s.ask){if(!c||c.title!==s.ask.label)k.append(el(c?"p":"h2","",s.ask.label));ask(k,s.ask)}
+  else if(s.stage&&!s.end){if(!c)k.append(el("h2","",s.stage));else k.append(el("p","",s.stage));
+   const b=el("div","bar"+(s.percent<0?" any":"")),i=el("i");if(s.percent>=0)i.style.width=s.percent+"%";b.append(i);k.append(b)}
+  m.append(k)}
+ const n=$("notes");n.replaceChildren();s.notes.forEach(x=>n.append(el("p","",x)));
+}
+async function tick(){
+ try{const r=await fetch(base+"/state",{cache:"no-store"});const s=await r.json();last=Date.now();
+  $("log").textContent=s.log.join("\n");const key=JSON.stringify({...s,log:0,percent:s.ask?0:s.percent,stage:s.ask?0:s.stage});
+  if(key!==seen||away){seen=key;away=false;draw(s)}
+ }catch(e){if(Date.now()-last>8000&&!away&&!/"end":"(ok|wait)"/.test(seen)){away=true;const k=el("div","card");
+  k.append(el("h2","","Go back to your shell app"),el("p","","altpair is paused or has stopped. Keep the shell app open on screen. If it stopped, run altpair again: what you already did is saved."));$("main").replaceChildren(k)}}
+ setTimeout(tick,500)}
+tick();
+</script></body></html>

@@ -12,10 +12,9 @@ use altload_ffi::{
 };
 
 use crate::prompts::{self, Cert};
-use altload_ffi::AltLoadProgressCb as ProgressCb;
-use altload_ffi::AltLoadPromptCb as PromptCb;
+use crate::teams;
 use crate::term;
-use crate::ui::{self, Progress};
+use crate::ui::{self, Kind, Progress};
 
 /// Everything the core needs for one install. Mirrors what
 /// ios/App/Core/Install/InstallController.swift (`runSession`) passes.
@@ -32,6 +31,8 @@ pub struct Request {
 }
 
 pub struct Installed {
+    pub bundle_id: String,
+    pub udid: String,
     pub app_name: String,
     pub app_version: String,
     pub team_id: String,
@@ -41,16 +42,10 @@ pub struct Installed {
     pub details: String,
 }
 
-enum Outcome {
-    Installed(Installed),
-    /// The account overview JSON.
-    Account(String),
-}
-
 enum Event {
     Progress(String, f64),
     Prompt(i32, String),
-    Done(Result<Outcome, String>),
+    Done(Result<Installed, String>),
 }
 
 // The core's team and account calls are C symbols in its library. Its Rust
@@ -61,18 +56,7 @@ extern "C" {
     fn altload_install_session_set_team(session: *mut AltLoadInstallSession, team_id: *const c_char);
     fn altload_install_session_details(session: *mut AltLoadInstallSession) -> *mut c_char;
     fn altload_string_free(s: *mut c_char);
-    #[allow(clippy::too_many_arguments)]
-    fn altload_account_session_run(
-        session: *mut AltLoadInstallSession,
-        apple_id: *const c_char,
-        password: *const c_char,
-        anisette_url: *const c_char,
-        request_json: *const c_char,
-        progress_cb: ProgressCb,
-        prompt_cb: PromptCb,
-        ctx: *mut c_void,
-        out_json: *mut *mut c_char,
-    ) -> i32;
+    fn altload_install_session_ask_team(session: *mut AltLoadInstallSession, ask: bool);
 }
 
 /// The callbacks' context: where to send what the core reports.
@@ -108,36 +92,25 @@ unsafe impl Send for SessionPtr {}
 
 /// The host LocalDevVPN loops back into this iPhone and remotepairingd's port.
 /// Mirrors ios/App/Core/Device/LocalDevVPN.swift (defaultTargetIP, remotePairingPort).
-const VPN_TARGET: &str = "10.7.0.1";
-const REMOTE_PAIRING_PORT: u16 = 49152;
+pub const VPN_TARGET: &str = "10.7.0.1";
+pub const REMOTE_PAIRING_PORT: u16 = 49152;
 /// The pairing host's name and the certificate's machine name.
 /// Mirrors InstallController.swift (host_name and machine_name "AltLoad").
-const HOST_NAME: &str = "AltLoad";
+pub const HOST_NAME: &str = "AltLoad";
 const MACHINE_NAME: &str = "AltLoad";
 /// The name this device is registered under on the team. The app uses
 /// UIDevice.current.name, which a Linux shell can't read; the core's default is "iPhone".
 const DEVICE_NAME: &str = "iPhone";
 
 pub fn run(req: Request) -> Result<Installed, String> {
-    match drive(move |session, tx| run_blocking(session, tx, req).map(Outcome::Installed))? {
-        Outcome::Installed(done) => Ok(done),
-        Outcome::Account(_) => Err("The install stopped unexpectedly.".into()),
-    }
-}
-
-/// Signs in and returns the account overview JSON, naming `team` when it is not empty.
-pub fn account_overview(apple_id: String, password: String, anisette: String, team: String) -> Result<String, String> {
-    match drive(move |session, tx| account_blocking(session, tx, apple_id, password, anisette, &team).map(Outcome::Account))? {
-        Outcome::Account(json) => Ok(json),
-        Outcome::Installed(_) => Err("The account request stopped unexpectedly.".into()),
-    }
+    drive(move |session, tx| run_blocking(session, tx, req))
 }
 
 /// Runs `work` on a worker thread with a fresh core session, while this thread
 /// shows progress and answers the core's prompts.
 fn drive(
-    work: impl FnOnce(SessionPtr, &Sender<Event>) -> Result<Outcome, String> + Send + 'static,
-) -> Result<Outcome, String> {
+    work: impl FnOnce(SessionPtr, &Sender<Event>) -> Result<Installed, String> + Send + 'static,
+) -> Result<Installed, String> {
     let session = altload_install_session_new();
     if session.is_null() {
         return Err("Couldn't start an install session.".into());
@@ -186,51 +159,6 @@ fn drive(
     outcome
 }
 
-fn account_blocking(
-    session: SessionPtr,
-    tx: &Sender<Event>,
-    apple_id: String,
-    mut password: String,
-    anisette: String,
-    team: &str,
-) -> Result<String, String> {
-    let c = |s: &str| CString::new(s).map_err(|_| "A setting contains a NUL byte.".to_string());
-    let apple_id = c(&apple_id)?;
-    let password_c = c(&password);
-    term::wipe(&mut password);
-    let password_c = password_c?;
-    let anisette = c(&anisette)?;
-    let request = c(&serde_json::json!({ "op": "overview", "teamId": team }).to_string())?;
-    let ctx = Box::new(Ctx { tx: tx.clone() });
-    let mut out: *mut c_char = ptr::null_mut();
-    let rc = unsafe {
-        altload_account_session_run(
-            session.0,
-            apple_id.as_ptr(),
-            password_c.as_ptr(),
-            anisette.as_ptr(),
-            request.as_ptr(),
-            Some(on_progress),
-            Some(on_prompt),
-            &*ctx as *const Ctx as *mut c_void,
-            &mut out,
-        )
-    };
-    let mut secret = password_c.into_bytes();
-    secret.fill(0);
-    drop(secret);
-    let text = unsafe { text(out) };
-    unsafe { altload_string_free(out) };
-    drop(ctx);
-    if rc == 0 {
-        Ok(text)
-    } else if text.is_empty() {
-        Err(format!("Couldn't load your account (code {rc})."))
-    } else {
-        Err(text)
-    }
-}
-
 fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Result<Installed, String> {
     let apple_id = std::mem::take(&mut req.apple_id);
     let mut password = std::mem::take(&mut req.password);
@@ -253,7 +181,10 @@ fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Re
     let machine = c(MACHINE_NAME)?;
     let device = c(DEVICE_NAME)?;
     let team = c(&team)?;
-    unsafe { altload_install_session_set_team(session.0, team.as_ptr()) };
+    unsafe {
+        altload_install_session_set_team(session.0, team.as_ptr());
+        altload_install_session_ask_team(session.0, true);
+    }
 
     let endpoint = AltLoadEndpoint {
         host: host.as_ptr(),
@@ -314,6 +245,8 @@ fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Re
         };
         Ok(Installed {
             details,
+            bundle_id: unsafe { text(out.bundle_id) },
+            udid: unsafe { text(out.udid) },
             app_name: unsafe { text(out.app_name) },
             app_version: unsafe { text(out.app_version) },
             team_id: unsafe { text(out.team_id) },
@@ -332,6 +265,7 @@ fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Re
 fn answer(kind: i32, json: &str) -> String {
     match kind {
         prompts::TWO_FACTOR => ask_two_factor(json),
+        prompts::TEAM => ask_team(json),
         prompts::REVOKE_CERTS => ask_revoke(&prompts::certs_from_json(json)),
         _ => "abort".into(),
     }
@@ -339,12 +273,33 @@ fn answer(kind: i32, json: &str) -> String {
 
 fn ask_two_factor(json: &str) -> String {
     let tf = prompts::two_factor_from_json(json);
-    for note in prompts::two_factor_notes(&tf) {
-        ui::note(&note);
+    if ui::on_page() {
+        if let Some(e) = &tf.last_error {
+            ui::note(e);
+        }
+    } else {
+        for note in prompts::two_factor_notes(&tf) {
+            ui::note(&note);
+        }
     }
-    let question = if tf.unknown { "      Choose: " } else { "      Two-factor code: " };
+    let mut options: Vec<(String, String)> = Vec::new();
+    if !tf.unknown {
+        options.push(("Send a new code".into(), "r".into()));
+    }
+    for (i, (_, number)) in tf.numbers.iter().enumerate() {
+        options.push((format!("Text it to {number}"), format!("s{}", i + 1)));
+    }
+    if tf.unknown || tf.sms {
+        options.push(("Show it on my devices".into(), "d".into()));
+    }
+    let options: Vec<(&str, &str)> = options.iter().map(|(l, v)| (l.as_str(), v.as_str())).collect();
+    let (kind, label, question) = if tf.unknown {
+        (Kind::Choice, "Where should Apple send your code?", "      Choose: ")
+    } else {
+        (Kind::Code, "Type the 6-digit code from Apple", "      Two-factor code: ")
+    };
     loop {
-        let Ok(Some(line)) = term::read_line(question) else {
+        let Some(line) = ui::ask(kind, label, question, &options) else {
             return "abort".into();
         };
         match prompts::two_factor_reply(&line, &tf) {
@@ -354,23 +309,61 @@ fn ask_two_factor(json: &str) -> String {
     }
 }
 
+/// The team to use, by ID. Return takes the first.
+fn ask_team(json: &str) -> String {
+    let found = teams::from_list(json);
+    if !ui::on_page() {
+        ui::note(&format!("This Apple ID has {} teams:", found.len()));
+        for (i, t) in found.iter().enumerate() {
+            println!("{}", ui::fit(&format!("      {}. {}", i + 1, t.label()), ui::WIDTH));
+        }
+        ui::note("Number or team ID. Return for 1.");
+    }
+    let labels: Vec<String> = found.iter().map(teams::Team::label).collect();
+    let options: Vec<(&str, &str)> = labels.iter().zip(&found).map(|(l, t)| (l.as_str(), t.id.as_str())).collect();
+    loop {
+        let label = "Which team should sign? If you're not sure, take the first.";
+        let Some(line) = ui::ask(Kind::Choice, label, "      Team [1]: ", &options) else {
+            return "abort".into();
+        };
+        match teams::parse_choice(&line, &found) {
+            Ok(i) => return found.get(i).map(|t| t.id.clone()).unwrap_or_default(),
+            Err(e) => ui::note(&e),
+        }
+    }
+}
+
 fn ask_revoke(certs: &[Cert]) -> String {
     if certs.is_empty() {
         return "abort".into();
     }
-    ui::note("Your team has too many certificates. Choose ones to revoke:");
-    for (i, cert) in certs.iter().enumerate() {
-        let name = if cert.name.is_empty() { "Certificate" } else { &cert.name };
-        let line = if cert.machine.is_empty() {
-            format!("      {}. {name}", i + 1)
-        } else {
-            format!("      {}. {name} ({})", i + 1, cert.machine)
+    let labels: Vec<String> = certs
+        .iter()
+        .map(|c| {
+            let name = if c.name.is_empty() { "Certificate" } else { &c.name };
+            if c.machine.is_empty() { name.to_string() } else { format!("{name} ({})", c.machine) }
+        })
+        .collect();
+    if ui::on_page() {
+        let numbers: Vec<String> = (1..=certs.len()).map(|n| n.to_string()).collect();
+        let replace: Vec<String> = labels.iter().map(|l| format!("Replace {l}")).collect();
+        let mut options: Vec<(&str, &str)> =
+            replace.iter().zip(&numbers).map(|(l, n)| (l.as_str(), n.as_str())).collect();
+        options.push(("Stop", ""));
+        let label = "Apple allows no more certificates. Which one can be replaced? Apps signed with it stop opening until they're signed again.";
+        let picked = ui::ask(Kind::Choice, label, "", &options).unwrap_or_default();
+        return match prompts::parse_cert_choice(&picked, certs.len()) {
+            Ok(Some(chosen)) => prompts::revoke_reply(certs, &chosen),
+            _ => "abort".into(),
         };
-        println!("{}", ui::fit(&line, ui::WIDTH));
+    }
+    ui::note("Your team has too many certificates. Choose ones to revoke:");
+    for (i, label) in labels.iter().enumerate() {
+        println!("{}", ui::fit(&format!("      {}. {label}", i + 1), ui::WIDTH));
     }
     ui::note("Numbers separated by spaces, or return to cancel.");
     loop {
-        let Ok(Some(line)) = term::read_line("      Revoke: ") else {
+        let Some(line) = ui::ask(Kind::Choice, "Which certificate?", "      Revoke: ", &[]) else {
             return "abort".into();
         };
         match prompts::parse_cert_choice(&line, certs.len()) {

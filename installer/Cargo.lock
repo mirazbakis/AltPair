@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "altload_ffi"
 version = "0.2.0"
-source = "git+https://github.com/mirazbakis/AltLoad?rev=426e0343a0e37d47137cc33fbb9604c65c62d4e7#426e0343a0e37d47137cc33fbb9604c65c62d4e7"
+source = "git+https://github.com/mirazbakis/AltLoad?rev=bf216c0768c857bad314bf0ece983879c70bf4c6#bf216c0768c857bad314bf0ece983879c70bf4c6"
 dependencies = [
  "aes-gcm",
  "futures-util",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "altpair"
-version = "0.2.0"
+version = "2.0.0"
 dependencies = [
  "altload_ffi",
  "libc",

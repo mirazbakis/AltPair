@@ -8,7 +8,7 @@ use std::path::Path;
 
 use altload_ffi::{altload_result_free, altload_run_host, altload_set_loopback_announce, AltLoadResult};
 
-use crate::{bigdigits, plistfix, ui};
+use crate::{plistfix, shell, ui};
 
 /// Shown in Settings as "Pair with AltLoad", and the model reported to iOS.
 const HOST_NAME: &str = "AltLoad";
@@ -23,17 +23,12 @@ extern "C" fn ready(
     _count: usize,
 ) {
     ui::debug(&format!("listening on port {port}, announcing over loopback"));
-    println!();
-    for line in [
-        "Open Settings > Privacy & Security >",
-        "Developer Mode, scroll to the bottom",
-        "and tap \"Pair with AltLoad\".",
-        "Then come back here for the code.",
-    ] {
-        println!("      {line}");
-    }
-    println!();
-    ui::note("Waiting for the iPhone. Ctrl-C ends.");
+    ui::card(
+        "Pair your iPhone",
+        &["Open the Settings app and tap these, in order. The last one is at the very bottom."],
+        &["Settings", "Privacy & Security", "Developer Mode", "Pair with AltLoad"],
+    );
+    ui::busy("Waiting for your iPhone…");
     let _ = std::io::stdout().flush();
 }
 
@@ -42,14 +37,8 @@ extern "C" fn show_pin(pin: *const c_char, _ctx: *mut c_void) {
         return;
     }
     let pin = unsafe { CStr::from_ptr(pin) }.to_string_lossy();
-    println!();
-    println!("Enter this code in Settings:");
-    println!();
-    for row in bigdigits::render(&pin) {
-        println!("  {row}");
-    }
-    println!();
-    println!("Code: {pin}");
+    shell::notify("Your AltLoad code", &format!("Type {pin} in Settings"));
+    ui::code_card("Type this code in Settings", &["Go back to Settings and type these 6 numbers."], &pin);
     let _ = std::io::stdout().flush();
 }
 
@@ -91,7 +80,7 @@ pub fn run(work: &Path) -> Result<Vec<u8>, String> {
     let (error, device, udid) = unsafe { (text(result.error), text(result.device_name), text(result.device_udid)) };
     unsafe { altload_result_free(&mut result) };
     if code != 0 {
-        return Err(format!("{error}\n\nType the code exactly as shown, then run altpair --repair to try again."));
+        return Err(format!("{error}\n\nTry again, and type the code exactly as shown."));
     }
     let bytes = std::fs::read(work).map_err(|e| format!("Couldn't read the pairing file: {e}"));
     let _ = std::fs::remove_file(work);

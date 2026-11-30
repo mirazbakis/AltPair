@@ -16,6 +16,14 @@ pub struct Options {
     pub choose_team: bool,
     /// Print debug detail.
     pub verbose: bool,
+    /// Ask in the terminal even where the page can be shown.
+    pub terminal: bool,
+    /// Serve the page even where nothing can open it.
+    pub page: bool,
+    /// Play a made-up run, to look at the screens.
+    pub demo: bool,
+    /// Only check the iPhone and say what is wrong.
+    pub doctor: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,9 +42,9 @@ with your Apple ID. It needs:
   - Developer Mode on (iOS 27), to pair
     the iPhone with itself
 
-Steps: pair, Apple ID, team, download,
-sign and install. The pairing file and
-team are kept, so a second run is
+Steps: pair, sign in, download and
+install. The pairing file, team and
+IPA are kept, so a second run is
 quicker.
 
 Options:
@@ -55,6 +63,10 @@ Options:
                     list when you have
                     more than one team
   --choose-team     Ask again which team
+  --doctor          Check that everything
+                    is ready, and stop
+  --terminal        Ask in the terminal
+                    instead of the page
   -v, --verbose     Print debug detail
   -h, --help        Show this help
   -V, --version     Show the version
@@ -89,6 +101,10 @@ where
             "-V" | "--version" => return Ok(Command::Version),
             "--repair" if inline.is_none() => opts.repair = true,
             "--choose-team" if inline.is_none() => opts.choose_team = true,
+            "--terminal" if inline.is_none() => opts.terminal = true,
+            "--page" if inline.is_none() => opts.page = true,
+            "--demo" if inline.is_none() => opts.demo = true,
+            "--doctor" if inline.is_none() => opts.doctor = true,
             "-v" | "--verbose" if inline.is_none() => opts.verbose = true,
             "--ipa" | "--anisette" | "--team" | "--pairing-file" => {
                 let value = match inline {
@@ -156,7 +172,7 @@ mod tests {
             anisette: Some("https://ani.example".into()),
             team: None,
             choose_team: false,
-            verbose: false,
+            ..Options::default()
         };
         assert_eq!(
             run(&["--ipa", "/tmp/a.ipa", "--repair", "--anisette", "https://ani.example"]),

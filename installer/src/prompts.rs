@@ -6,6 +6,8 @@
 pub const TWO_FACTOR: i32 = 1;
 /// Kind 2: the team has too many certificates. Answer a JSON array of serials, or "abort".
 pub const REVOKE_CERTS: i32 = 2;
+/// Kind 3: the account has several teams. Answer a team ID, "" for the first, or "abort".
+pub const TEAM: i32 = 3;
 
 pub struct Cert {
     pub serial: String,

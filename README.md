@@ -1,15 +1,26 @@
 # altpair
 
-altpair installs AltLoad on an iPhone with no computer, no shared certificate and no DNS profile. It is signed on the iPhone with your own Apple ID.
+**AltLoad on your iPhone with one command. No computer, no shared certificate, no DNS profile.** It is signed on the iPhone with your own Apple ID, and altpair walks you through it one box at a time.
 
-It is one program, `altpair` (in `installer/`), that runs in a Linux shell app on the iPhone. It pairs the iPhone with itself, signs AltLoad and installs it. I wrote it from scratch for AltLoad.
+- **No waiting around.** The download, the server check and the iPhone check run while you pair and type. The link to the iPhone and the Apple sign-in happen together
+- **Nothing to figure out.** In Open Minis it's a page with big buttons that shows exactly where to tap. Anywhere else, the same steps in the terminal
+- **One sign-in.** Your password goes to Apple only and is never saved
+- **The code comes to you.** In Open Minis the pairing code is sent as a notification, so you can read it without leaving Settings
+- **Stays awake.** altpair keeps the shell app running while you're in Settings
+- **Developer Mode by itself.** If it's off, altpair makes its switch appear in Settings and shows you where it is
+- **Fixes itself.** LocalDevVPN off? It waits for you. Pairing forgotten? It pairs again. Port moved? It finds it and remembers. Download failed? It uses the last copy or the mirror
+- **Errors in plain words.** What happened, what to do, and a Try again button that keeps what you already did
+- **A clean log.** Emails and device IDs are cut, passwords and codes never get in, and Open Minis can copy it in one tap
+- **Wi-Fi or mobile data (beta).** On mobile data it guides you through Airplane Mode and carries on by itself
+- **AltLoad opens ready.** altpair hands it the pairing, so you don't pair twice
+- **Faster every time.** The program, the IPA, the pairing, the team and the port are kept, and only what changed is downloaded
 
 > [!WARNING]
 > **Open Minis has been removed from the App Store and TestFlight.** If you have it, keep it. See [Where it runs](#where-it-runs) for what else works.
 
 ## What you need
 
-- An iPhone on iOS 27 or later with Developer Mode on. Wi-Fi or mobile data.
+- An iPhone on iOS 27 or later. Wi-Fi, or mobile data (beta).
 - An Apple ID. A free one works. The app is then valid for 7 days per signing.
 - [LocalDevVPN](https://apps.apple.com/app/id6755608044), free on the App Store.
 - A Linux shell app, below.
@@ -19,24 +30,23 @@ It is one program, `altpair` (in `installer/`), that runs in a Linux shell app o
 | App | CPU | Notes |
 | --- | --- | --- |
 | Open Minis | ARM64 | Removed from the App Store. [Open source](https://github.com/OpenMinis/OpenMinis). |
-| [iSH Shell](https://apps.apple.com/app/id1436902243) | x86 (emulated) | Free. Slower. Run `cat /dev/location > /dev/null &` first so it keeps running while you are in Settings. Not tested on a device yet. |
+| [iSH Shell](https://apps.apple.com/app/id1436902243) | x86 (emulated) | Free. Slower. Allow location when it asks, so it keeps running while you are in Settings. Not tested on a device yet. |
 | [ViSH](https://apps.apple.com/app/id6769461838) | ARM64 | Subscription after a trial. Made for iPad. Not tested on a device yet. |
 
 ## Use it
 
-1. Open LocalDevVPN and connect.
+1. Open LocalDevVPN and tap **Connect**.
 2. In the shell app, run:
 
    ```sh
    wget -qO- https://altload.org/install.sh | sh
    ```
 
-3. When it says it's waiting, open Settings › Privacy & Security › Developer Mode. Tap **Pair with AltLoad** at the bottom.
-4. Go back to the shell app for the 6-digit code, and type it in Settings.
-5. Back in the shell app, enter your Apple ID and password. If your Apple ID has more than one developer team, pick one by number. Return takes the first (a paid one, if you have it).
-6. When it finishes, trust your Apple ID in Settings › General › VPN & Device Management and open AltLoad.
+3. Do what the box says. It shows where to tap for pairing, asks for your Apple ID, and tells you when it's done.
 
-Add `--verbose` (`-v`) to see what it is doing. `--version` and `--help` work too.
+That's all. Not sure your iPhone is ready? `altpair --doctor` checks it.
+
+`--terminal` asks in the terminal instead of the page. `--verbose` (`-v`), `--version` and `--help` work too.
 
 ## If something doesn't work
 
@@ -46,7 +56,7 @@ Try the fixes for your problem in order, and stop at the first one that works.
 
 1. Leave the Developer Mode screen and open it again while `altpair` is waiting.
 2. Turn Developer Mode off and on again, restart the iPhone, and run `altpair --repair`.
-3. If the shell app closed in the background, keep it awake (see [Where it runs](#where-it-runs)), or use Split View on iPad.
+3. If the shell app closed in the background, leave the silent player open, or use Split View on iPad.
 4. Have a pairing file from a computer? Run `altpair --pairing-file <path>`.
 
 ### The installer can't connect to the iPhone
@@ -69,41 +79,44 @@ Try the fixes for your problem in order, and stop at the first one that works.
 
 ### Still stuck
 
-Open an issue on [AltLoad](https://github.com/mirazbakis/AltLoad/issues) with the output of the failing command run with `--verbose`. Leave out your Apple ID, password and codes.
+Choose **Copy the log** where altpair stopped, or open `~/.altload/altpair.log`, and paste it in an issue on [AltLoad](https://github.com/mirazbakis/AltLoad/issues).
 
 ## How it works
 
 ### 1. Pair the iPhone with itself
 
-`altpair` listens on a TCP port and announces a `_remotepairing-pairable-host._tcp` host named "AltLoad". On iOS 27 this makes **Pair with AltLoad** appear in Settings. Multicast needs an entitlement that shell apps don't have, and a network to send on, so the announcement goes straight to the iPhone's own Bonjour responder at `127.0.0.1:5353`. It works without Wi-Fi.
+`altpair` listens on a TCP port and announces a `_remotepairing-pairable-host._tcp` host named "AltLoad". On iOS 27 this makes **Pair with AltLoad** appear in Settings. Multicast needs an entitlement that shell apps don't have, and a network to send on, so the announcement goes straight to the iPhone's own Bonjour responder at `127.0.0.1:5353`. It needs no Wi-Fi. The code shows on the page and as a notification.
 
 The pairing protocol is the pairing host from the [idevice](https://github.com/jkcoxson/idevice) crate, the same one AltLoad's app uses. The result is saved as `~/.altload/rp_pairing_file.plist`.
 
 ### 2. Sign and install
 
-LocalDevVPN gives the iPhone a route back to itself. `altpair` checks that route, then downloads AltLoad's latest release IPA, signs in, signs it and installs it. A combined pairing file from a computer also gives it the lockdown route, which helps on mobile data.
+LocalDevVPN gives the iPhone a route back to itself. `altpair` checks that route, opens the link to the iPhone and looks at Developer Mode. It downloads AltLoad's latest release IPA, signs in, signs it and installs it. A combined pairing file from a computer also gives it the lockdown route, which helps on mobile data.
 
-The team step signs in once to list your teams, so the first run may ask for a two-factor code twice. The choice is saved in `~/.altload/team` for that Apple ID. `--team <ID>` skips it, and `--choose-team` asks again.
+The download and the anisette check run while you pair and type. The IPA is kept in `~/.altload/downloads`, and a later run only downloads it again when there is a newer one.
+
+You sign in once. If your Apple ID has more than one team, altpair asks which one during that sign-in. The choice is saved in `~/.altload/team` for that Apple ID. `--team <ID>` skips it, and `--choose-team` asks again.
 
 All of it is AltLoad's own Rust core ([`core/`](https://github.com/mirazbakis/AltLoad/tree/main/core)), the same pipeline the app uses, driven from a terminal.
 
 ### 3. Trust and open
 
-Trust your Apple ID in Settings › General › VPN & Device Management. Then open AltLoad.
+altpair puts this iPhone's pairing file into the AltLoad it installed, unless that one already has a pairing. Trust your Apple ID in Settings › General › VPN & Device Management. Then open AltLoad.
 
 ## Security
 
 What leaves the phone:
 
 - Your Apple ID sign-in, sent to Apple. The password goes to Apple only.
-- A request to an anisette server. Sign-in needs anisette data. The installer checks a built-in list of community servers (`/v3/client_info`, 5 s) and uses the ones that answer. You can pick one first with `--anisette`.
-- The IPA download from GitHub (`github.com/mirazbakis/AltLoad/releases`), unless you pass `--ipa`.
+- A request to an anisette server. Sign-in needs anisette data. The installer checks a built-in list of community servers (`/v3/client_info`, 5 s) and stops as soon as it knows the two it will use. You can pick one first with `--anisette`.
+- The IPA download from GitHub (`github.com/mirazbakis/AltLoad/releases`), or from altload.org when GitHub doesn't answer, unless you pass `--ipa`.
 
 What does not:
 
-- Your password is not written to disk by the installer.
+- Your password is not written to disk by the installer. It is kept in memory until the run ends, so Try again doesn't ask twice.
+- The page is served on 127.0.0.1 only, at an address with 128 random bits that changes every run. It turns away other sites and loads nothing from anywhere else.
 - The pairing file stays on the device, readable only by the shell app.
-- `install.sh` checks the SHA-256 of the `altpair` binary against the `.sha256` file from the same release before it runs it. It stops early with a plain message when there is no network, the CPU isn't supported, or a download fails, and it leaves no partial file behind. If the download fails but `altpair` is already installed, it runs that one.
+- `install.sh` downloads `altpair` only when the published SHA-256 differs from the copy you have. It checks the SHA-256 of the `altpair` binary against the `.sha256` file from the same release before it runs it. It stops early with a plain message when there is no network, the CPU isn't supported, or a download fails, and it leaves no partial file behind. If the download fails but `altpair` is already installed, it runs that one.
 
 `altpair` listens on a network port while it waits to be paired. It stops listening once the iPhone has connected. Anyone on the network could try to pair in that window, but they would need the PIN shown on your screen.
 
@@ -117,6 +130,8 @@ What does not:
 | `--anisette <url>` | Anisette server to try first. Must be `https://` |
 | `--team <ID>` | Sign with this developer team and skip the choice |
 | `--choose-team` | Ask which team to use, even if one was saved |
+| `--doctor` | Check LocalDevVPN, the internet, the pairing and Developer Mode, then stop |
+| `--terminal` | Ask in the terminal instead of the page |
 | `-v`, `--verbose` | Print debug detail |
 | `-h`, `--help` | Show help |
 | `-V`, `--version` | Show the version |
@@ -126,7 +141,7 @@ What does not:
 | `ALTPAIR_APPLE_ID` | Apple ID email. Skips that question |
 | `ALTPAIR_PASSWORD` | Apple ID password. Skips that question |
 
-The state directory is `~/.altload`. It keeps the saved pairing file, the chosen team and the signing state from AltLoad's core (certificate key and anisette state).
+The state directory is `~/.altload`. It keeps the saved pairing file, the chosen team, the last IPA, the pairing service's port and the signing state from AltLoad's core (certificate key and anisette state).
 
 Exit codes: 0 ok, 1 failure, 2 usage.
 
@@ -145,7 +160,7 @@ It depends on AltLoad's `core`, pinned to an AltLoad commit in `installer/Cargo.
 
 AltLoad includes this repository as its `altpair` submodule, pinned to a commit of this repository. To move the installer to a newer core, change the `rev` in `installer/Cargo.toml`, run `cargo update -p altload_ffi`, and then update the submodule in AltLoad.
 
-The only builds I publish are on AltLoad's releases. They are built by AltLoad's `.github/workflows/altpair.yml` from this submodule, which attaches `altpair-aarch64`, `altpair-i686` and their `.sha256` files to each AltLoad release.
+The only builds I publish are on AltLoad's releases. They are built by AltLoad's `.github/workflows/altpair.yml` from this submodule, which attaches `altpair-aarch64`, `altpair-i686` and their `.gz` and `.sha256` files to each AltLoad release.
 
 ## Status
 

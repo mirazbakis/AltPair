@@ -31,8 +31,8 @@ fn from_value(v: &serde_json::Value) -> Option<Team> {
     (!id.is_empty()).then(|| Team { id, name: s("name"), kind: s("kind") })
 }
 
-/// Every team in the account overview JSON.
-pub fn from_overview(json: &str) -> Vec<Team> {
+/// Every team in the core's team prompt.
+pub fn from_list(json: &str) -> Vec<Team> {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
     v["teams"].as_array().map(|a| a.iter().filter_map(from_value).collect()).unwrap_or_default()
 }
@@ -88,13 +88,13 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_overview() {
+    fn reads_the_list() {
         let json = r#"{"team":{"id":"AAAAAAAAAA"},"teams":[
             {"id":"AAAAAAAAAA","name":"Jo Doe","type":"Individual","kind":"free"},
             {"id":"BBBBBBBBBB","name":"Studio","type":"Company/Organization","kind":"organization"},
             {"name":"no id"}]}"#;
-        assert_eq!(from_overview(json), two());
-        assert!(from_overview("nonsense").is_empty());
+        assert_eq!(from_list(json), two());
+        assert!(from_list("nonsense").is_empty());
         assert_eq!(two()[0].label(), "Jo Doe (AAAAAAAAAA, free)");
     }
 
