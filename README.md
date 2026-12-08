@@ -59,6 +59,12 @@ Try the fixes for your problem in order, and stop at the first one that works.
 3. If the shell app closed in the background, leave the silent player open, or use Split View on iPad.
 4. Have a pairing file from a computer? Run `altpair --pairing-file <path>`.
 
+### Settings keeps going from "Processing" back to "Pairing"
+
+1. Wait a moment. altpair starts over as a new host by itself and tells you when to tap **Pair with AltLoad** again.
+2. Keep the shell app running while you're in Settings. In iSH, allow location when it asks.
+3. Turn Developer Mode off and on again, restart the iPhone, and run `altpair --repair`.
+
 ### The installer can't connect to the iPhone
 
 1. Turn LocalDevVPN off and on again, then run `install.sh` again.
