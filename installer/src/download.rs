@@ -211,7 +211,7 @@ pub fn with_net_hint(mut text: String) -> String {
     if lower.contains("certificate") || lower.contains("unknownissuer") {
         text.push_str("\nInstall CA certificates: apk add ca-certificates");
     } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") {
-        text.push_str("\nNo internet? Check Wi-Fi, and that LocalDevVPN isn't blocking DNS.");
+        text.push_str("\nNo internet? Check Wi-Fi, and turn off any other VPN.");
     } else if lower.contains("timed out") || lower.contains("timeout") {
         text.push_str("\nThe connection is slow or down. Check Wi-Fi and try again.");
     }

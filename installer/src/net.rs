@@ -6,17 +6,17 @@ use std::time::Duration;
 
 use crate::ui;
 
-/// LocalDevVPN's address for this iPhone, and remotepairingd's port.
+/// The AltLoad tunnel's address for this iPhone, and remotepairingd's port.
 /// Mirrors VPN_TARGET and REMOTE_PAIRING_PORT in session.rs.
 const ADDR: ([u8; 4], u16) = ([10, 7, 0, 1], 49152);
 
 /// Whether a connect error means the route to this iPhone is missing. A refusal
-/// still means the route works (LocalDevVPN answered), so it counts as reachable.
+/// still means the route works (the tunnel answered), so it counts as reachable.
 pub fn route_missing(kind: ErrorKind) -> bool {
     !matches!(kind, ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted)
 }
 
-/// Whether LocalDevVPN routes back to this iPhone.
+/// Whether the AltLoad tunnel routes back to this iPhone.
 pub fn vpn_is_on() -> bool {
     match connect_within(SocketAddr::from(ADDR), Duration::from_secs(3)) {
         Ok(_) => true,
@@ -27,19 +27,30 @@ pub fn vpn_is_on() -> bool {
     }
 }
 
-/// Waits for LocalDevVPN, saying how to turn it on.
+/// Answers the tunnel's other end, as the app does. A taken port means the app
+/// already answers it, which works too.
+fn answer_tunnel() {
+    if let Err(e) = altload_ffi::loopback::start() {
+        ui::log(&format!("tunnel end: {e}"));
+    }
+}
+
+/// Waits for the AltLoad tunnel, saying how to turn it on.
 pub fn wait_for_vpn() {
-    ui::busy("Checking LocalDevVPN…");
+    answer_tunnel();
+    ui::busy("Checking the AltLoad tunnel…");
     if vpn_is_on() {
         return;
     }
     ui::card(
-        "Turn on LocalDevVPN",
-        &["Open the LocalDevVPN app, tap Connect, then come back here. This goes on by itself."],
-        &["LocalDevVPN", "Connect"],
+        "Turn on the AltLoad tunnel",
+        &["Open WireGuard and switch on AltLoad, then come back here. This goes on by itself. Not in WireGuard yet? Add it from altload.org/how."],
+        &["WireGuard", "AltLoad"],
     );
-    ui::busy("Waiting for LocalDevVPN…");
+    ui::busy("Waiting for the AltLoad tunnel…");
     while !vpn_is_on() {
+        // iOS can take the socket away while the shell app is in the background.
+        answer_tunnel();
         std::thread::sleep(Duration::from_secs(2));
     }
     ui::clear_card();

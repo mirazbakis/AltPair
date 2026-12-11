@@ -28,7 +28,7 @@ pub enum Status {
     DeveloperModeOff { shown: bool },
     /// The iPhone doesn't know this pairing file any more.
     PairAgain,
-    /// Every port refuses: mobile data, or LocalDevVPN needs a restart.
+    /// Every port refuses: mobile data, or the tunnel needs a restart.
     Refused,
     Failed(String),
 }

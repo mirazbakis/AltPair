@@ -1,6 +1,6 @@
 [package]
 name = "altpair"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 description = "Installs AltLoad onto the iPhone it runs on, from a Linux shell, signed with your own Apple ID"
 publish = false
@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 # AltLoad's Rust core: Apple ID sign-in, tunnel to this iPhone, signing, install.
 # Pinned to an AltLoad commit; change `rev` to move to a newer core.
-altload_ffi = { git = "https://github.com/mirazbakis/AltLoad", rev = "bf216c0768c857bad314bf0ece983879c70bf4c6" }
+altload_ffi = { git = "https://github.com/mirazbakis/AltLoad", rev = "75c793d565fe094cd095c536fa378195a154fbc2" }
 libc = "0.2"
 plist = "1.8"
 serde_json = "1"

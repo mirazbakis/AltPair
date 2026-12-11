@@ -8,7 +8,7 @@
 - **The code comes to you.** In Open Minis the pairing code is sent as a notification, so you can read it without leaving Settings
 - **Stays awake.** altpair keeps the shell app running while you're in Settings
 - **Developer Mode by itself.** If it's off, altpair makes its switch appear in Settings and shows you where it is
-- **Fixes itself.** LocalDevVPN off? It waits for you. Pairing forgotten? It pairs again. Port moved? It finds it and remembers. Download failed? It uses the last copy or the mirror
+- **Fixes itself.** Tunnel off? It waits for you. Pairing forgotten? It pairs again. Port moved? It finds it and remembers. Download failed? It uses the last copy or the mirror
 - **Errors in plain words.** What happened, what to do, and a Try again button that keeps what you already did
 - **A clean log.** Emails and device IDs are cut, passwords and codes never get in, and Open Minis can copy it in one tap
 - **Wi-Fi or mobile data (beta).** On mobile data it guides you through Airplane Mode and carries on by itself
@@ -22,7 +22,7 @@
 
 - An iPhone on iOS 27 or later. Wi-Fi, or mobile data (beta).
 - An Apple ID. A free one works. The app is then valid for 7 days per signing.
-- [LocalDevVPN](https://apps.apple.com/app/id6755608044), free on the App Store.
+- [WireGuard](https://apps.apple.com/app/wireguard/id1441195209), free on the App Store, with the [AltLoad tunnel](https://altload.org/AltLoad.conf) added to it.
 - A Linux shell app, below.
 
 ## Where it runs
@@ -35,7 +35,7 @@
 
 ## Use it
 
-1. Open LocalDevVPN and tap **Connect**.
+1. Open WireGuard and switch on **AltLoad**.
 2. In the shell app, run:
 
    ```sh
@@ -67,7 +67,7 @@ Try the fixes for your problem in order, and stop at the first one that works.
 
 ### The installer can't connect to the iPhone
 
-1. Turn LocalDevVPN off and on again, then run `install.sh` again.
+1. In WireGuard, turn AltLoad off and on again, then run `install.sh` again.
 2. Turn off any other VPN, proxy or DNS-filter app.
 3. Check that Developer Mode is on.
 4. Pair again: `altpair --repair`.
@@ -97,7 +97,7 @@ The pairing protocol is the pairing host from the [idevice](https://github.com/j
 
 ### 2. Sign and install
 
-LocalDevVPN gives the iPhone a route back to itself. `altpair` checks that route, opens the link to the iPhone and looks at Developer Mode. It downloads AltLoad's latest release IPA, signs in, signs it and installs it. A combined pairing file from a computer also gives it the lockdown route, which helps on mobile data.
+The AltLoad tunnel in WireGuard gives the iPhone a route back to itself. `altpair` answers the tunnel's other end on 127.0.0.1, so nothing leaves the phone. It checks that route, opens the link to the iPhone and looks at Developer Mode. It downloads AltLoad's latest release IPA, signs in, signs it and installs it. A combined pairing file from a computer also gives it the lockdown route, which helps on mobile data.
 
 The download and the anisette check run while you pair and type. The IPA is kept in `~/.altload/downloads`, and a later run only downloads it again when there is a newer one.
 
@@ -136,7 +136,7 @@ What does not:
 | `--anisette <url>` | Anisette server to try first. Must be `https://` |
 | `--team <ID>` | Sign with this developer team and skip the choice |
 | `--choose-team` | Ask which team to use, even if one was saved |
-| `--doctor` | Check LocalDevVPN, the internet, the pairing and Developer Mode, then stop |
+| `--doctor` | Check the tunnel, the internet, the pairing and Developer Mode, then stop |
 | `--terminal` | Ask in the terminal instead of the page |
 | `-v`, `--verbose` | Print debug detail |
 | `-h`, `--help` | Show help |
@@ -177,7 +177,7 @@ altpair is new, and people are using it on iOS 27, but it hasn't had wide testin
 - [idevice](https://github.com/jkcoxson/idevice) by Jackson Coxson, for the pairing host and the device protocols.
 - [isideload](https://github.com/nab138/isideload), used by AltLoad's core for Apple ID sign-in and signing.
 - Open Minis, for the Linux shell.
-- [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN), for the route back to the iPhone.
+- [WireGuard](https://www.wireguard.com), for the tunnel that gives the iPhone a route back to itself.
 
 altpair contains no code from Open Minis, iSH or ViSH. I wrote it myself.
 

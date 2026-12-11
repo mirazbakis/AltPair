@@ -1,5 +1,5 @@
 // altpair: installs AltLoad onto the iPhone it runs on, from a Linux shell on that
-// iPhone (with LocalDevVPN connected), signed with the user's own Apple ID.
+// iPhone (with the AltLoad tunnel on in WireGuard), signed with the user's own Apple ID.
 //
 //   1. Pairing file: ~/.altload/rp_pairing_file.plist, --pairing-file, or made
 //      here by pairing the iPhone with itself. Developer Mode is checked through it,
@@ -214,7 +214,7 @@ impl Login {
 /// Makes sure the iPhone can be reached and Developer Mode is on.
 fn doctor(state: &Path) -> Result<(), String> {
     net::wait_for_vpn();
-    ui::result("LocalDevVPN is on");
+    ui::result("The AltLoad tunnel is on");
     ui::busy("Checking the internet…");
     if !phone::online() {
         return Err("Can't reach Apple. Check Wi-Fi or mobile data.".into());
@@ -231,7 +231,7 @@ fn doctor(state: &Path) -> Result<(), String> {
         phone::Status::Ready => ui::result("Your iPhone answers, and Developer Mode is on"),
         phone::Status::DeveloperModeOff { shown } => developer_mode_card(shown),
         phone::Status::PairAgain => ui::note("This pairing no longer works. Run altpair --repair."),
-        phone::Status::Refused => ui::note("Your iPhone refuses the connection. Turn LocalDevVPN off and on. On mobile data, run altpair and follow its steps."),
+        phone::Status::Refused => ui::note("Your iPhone refuses the connection. Turn the AltLoad tunnel in WireGuard off and on. On mobile data, run altpair and follow its steps."),
         phone::Status::Failed(e) => return Err(e),
     }
     ui::end("wait");
@@ -248,7 +248,7 @@ fn developer_mode_card(shown: bool) {
         "Turn on Developer Mode",
         &[
             first,
-            "Your iPhone restarts. After it does, tap Turn On, connect LocalDevVPN and run altpair again. Your pairing is saved.",
+            "Your iPhone restarts. After it does, tap Turn On, switch on the AltLoad tunnel in WireGuard and run altpair again. Your pairing is saved.",
         ],
         &["Settings", "Privacy & Security", "Developer Mode", "Turn the switch on"],
     );
@@ -264,17 +264,17 @@ fn mobile_data(pairing: &Path) -> Result<(), String> {
         &[("Mobile data", "m"), ("Wi-Fi", "w")],
     );
     if !answer.ok_or("No input.")?.trim().eq_ignore_ascii_case("m") {
-        return Err("refused: turn LocalDevVPN off and on".into());
+        return Err("refused: turn the AltLoad tunnel in WireGuard off and on".into());
     }
     ui::card(
         "Turn on Airplane Mode",
-        &["Swipe down from the top right corner and tap the airplane. Leave LocalDevVPN connected. This goes on by itself."],
+        &["Swipe down from the top right corner and tap the airplane. Leave WireGuard connected. This goes on by itself."],
         &["Control Center", "Airplane Mode on"],
     );
     ui::busy("Waiting for Airplane Mode…");
     let limit = std::time::Duration::from_secs(300);
     if !phone::wait_for(limit, || !phone::online() && phone::check(pairing) == phone::Status::Ready) {
-        return Err("The link didn't open in Airplane Mode. Turn LocalDevVPN off and on, or use Wi-Fi.".into());
+        return Err("The link didn't open in Airplane Mode. Turn the AltLoad tunnel in WireGuard off and on, or use Wi-Fi.".into());
     }
     ui::card(
         "Turn Airplane Mode off",
@@ -495,7 +495,7 @@ fn plain(error: &str) -> (&'static str, String) {
     } else if e.contains("no internet") || e.contains("dns") || e.contains("download") || e.contains("unreachable") {
         ("No internet", say("Check Wi-Fi or mobile data, then try again."))
     } else if e.contains("refused") || e.contains("tunnel") || e.contains("rsd ") || e.contains("link didn't open") {
-        ("Can't reach your iPhone", say("Open LocalDevVPN, turn it off and on, then try again. Turn off other VPNs."))
+        ("Can't reach your iPhone", say("In WireGuard, turn AltLoad off and on, then try again. Turn off other VPNs."))
     } else if e.contains("cancelled") || e.contains("no input") {
         ("Stopped", say("Nothing was changed. Try again when you're ready."))
     } else {
@@ -507,8 +507,8 @@ fn plain(error: &str) -> (&'static str, String) {
 fn demo(opts: &Options) -> ExitCode {
     let pause = |s| std::thread::sleep(std::time::Duration::from_millis(s));
     open_page(opts);
-    ui::card("Turn on LocalDevVPN", &["Open the LocalDevVPN app, tap Connect, then come back here. This goes on by itself."], &["LocalDevVPN", "Connect"]);
-    ui::busy("Waiting for LocalDevVPN…");
+    ui::card("Turn on the AltLoad tunnel", &["Open WireGuard and switch on AltLoad, then come back here. This goes on by itself."], &["WireGuard", "AltLoad"]);
+    ui::busy("Waiting for the AltLoad tunnel…");
     pause(4000);
     ui::step(1, "Pair your iPhone");
     ui::card(
@@ -563,7 +563,7 @@ fn failure_text(e: &str) -> String {
     } else if lower.contains("anisette") || e.contains("-80045") || e.contains("-45061") {
         format!("{e}\n\nTry again in a few minutes, or pick a server with --anisette <url>.")
     } else if lower.contains("couldn't open a tunnel") || lower.contains("rsd ") {
-        format!("{e}\n\nIs LocalDevVPN connected? Open it, tap Connect, then run altpair again.")
+        format!("{e}\n\nIs the AltLoad tunnel on? Open WireGuard, switch on AltLoad, then run altpair again.")
     } else if lower.contains("developer mode") {
         format!("{e}\n\nTurn on Developer Mode in Settings › Privacy & Security, then run altpair again.")
     } else if lower.contains("unreachable") || lower.contains("dns error") || lower.contains("timed out") {
@@ -677,7 +677,7 @@ mod tests {
 
     #[test]
     fn hints() {
-        assert!(failure_text("Couldn't open a tunnel to this device (x)").contains("LocalDevVPN"));
+        assert!(failure_text("Couldn't open a tunnel to this device (x)").contains("WireGuard"));
         assert!(failure_text("Couldn't read the pairing file: x").contains("--repair"));
         assert!(failure_text("Apple ID sign-in failed: anisette").contains("--anisette"));
         assert_eq!(failure_text("Install failed: x"), "Install failed: x");

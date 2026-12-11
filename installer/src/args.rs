@@ -38,7 +38,7 @@ Usage: altpair [options]
 
 Installs AltLoad on this iPhone, signed
 with your Apple ID. It needs:
-  - LocalDevVPN connected
+  - the AltLoad tunnel on in WireGuard
   - Developer Mode on (iOS 27), to pair
     the iPhone with itself
 

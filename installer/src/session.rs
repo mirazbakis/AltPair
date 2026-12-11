@@ -90,8 +90,8 @@ unsafe fn text(p: *const c_char) -> String {
 struct SessionPtr(*mut AltLoadInstallSession);
 unsafe impl Send for SessionPtr {}
 
-/// The host LocalDevVPN loops back into this iPhone and remotepairingd's port.
-/// Mirrors ios/App/Core/Device/LocalDevVPN.swift (defaultTargetIP, remotePairingPort).
+/// The host the AltLoad tunnel loops back into this iPhone and remotepairingd's port.
+/// Mirrors ios/App/Core/Device/LoopbackVPN.swift (defaultTargetIP, remotePairingPort).
 pub const VPN_TARGET: &str = "10.7.0.1";
 pub const REMOTE_PAIRING_PORT: u16 = 49152;
 /// The pairing host's name and the certificate's machine name.
