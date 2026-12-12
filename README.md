@@ -30,7 +30,7 @@
 | App | CPU | Notes |
 | --- | --- | --- |
 | Open Minis | ARM64 | Removed from the App Store. [Open source](https://github.com/OpenMinis/OpenMinis). |
-| [iSH Shell](https://apps.apple.com/app/id1436902243) | x86 (emulated) | Free. Slower. Allow location when it asks, so it keeps running while you are in Settings. Not tested on a device yet. |
+| [iSH Shell](https://apps.apple.com/app/id1436902243) | x86 (emulated) | Free. Slower. Allow location when it asks, so it keeps running while you are in Settings. Not tested much yet. |
 | [ViSH](https://apps.apple.com/app/id6769461838) | ARM64 | Subscription after a trial. Made for iPad. Not tested on a device yet. |
 
 ## Use it
