@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "altload_ffi"
 version = "0.2.0"
-source = "git+https://github.com/mirazbakis/AltLoad?rev=75c793d565fe094cd095c536fa378195a154fbc2#75c793d565fe094cd095c536fa378195a154fbc2"
+source = "git+https://github.com/mirazbakis/AltLoad?rev=2655364ab8c58d73bfc945d48866ba5b4d454369#2655364ab8c58d73bfc945d48866ba5b4d454369"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -82,6 +82,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rootcause",
  "rustls",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "tokio",
@@ -91,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "altpair"
-version = "2.0.1"
+version = "2.3.0"
 dependencies = [
  "altload_ffi",
  "libc",

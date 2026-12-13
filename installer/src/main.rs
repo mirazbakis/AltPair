@@ -9,11 +9,19 @@
 //      and kept for the next run.
 //   4. Install: AltLoad's core signs in, opens the tunnel to this iPhone,
 //      signs the app and installs it. AltLoad gets the pairing file.
+//
+// The same pieces also install the other apps AltLoad offers (--app), renew what
+// altpair installed (--refresh), list and remove apps, and manage the Apple ID's
+// certificates (actions.rs).
 
+mod actions;
 mod anisette;
 mod args;
 mod bigdigits;
+mod catalog;
 mod download;
+#[cfg(all(target_os = "linux", target_arch = "x86", target_env = "musl"))]
+mod ish;
 mod net;
 mod page;
 mod pair;
@@ -21,6 +29,7 @@ mod phone;
 mod plistfix;
 mod prefetch;
 mod prompts;
+mod records;
 mod session;
 mod shell;
 mod summary;
@@ -34,7 +43,8 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use args::{Command, Options};
+use actions::{Plan, Target};
+use args::{Action, Command, Options};
 use download::IpaSource;
 use ui::Kind;
 
@@ -82,15 +92,34 @@ fn main() -> ExitCode {
 fn guide(opts: Options, state: &Path) -> Result<(), String> {
     ui::log(&format!("altpair {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH));
     open_page(&opts);
-    if opts.doctor {
-        return doctor(state);
-    }
+    let plan = match opts.action() {
+        Action::Doctor => return doctor(state),
+        Action::Ask => match actions::choose(state)? {
+            Some(plan) => plan,
+            None => {
+                ui::end("ok");
+                return Ok(());
+            }
+        },
+        Action::Install => Plan::Install(match (&opts.app, &opts.ipa) {
+            (Some(store), _) => Target::Store(*store),
+            (None, Some(ipa)) => Target::Ipa(ipa.clone()),
+            (None, None) => Target::AltLoad,
+        }),
+        Action::Refresh => Plan::Refresh,
+        Action::List => Plan::List,
+        Action::Remove(id) => Plan::Remove(id),
+        Action::Certs => Plan::Certs,
+        Action::Revoke(serial) => Plan::Revoke(serial),
+        Action::ExportCert(path) => Plan::Export(path),
+    };
+    actions::set_heading(&plan);
     let mut login = Login::default();
     let mut repair = opts.repair;
     loop {
         ui::end("");
         ui::clear_card();
-        let error = match run(&opts, state, &mut login, &mut repair) {
+        let error = match actions::run(&plan, &opts, state, &mut login, &mut repair) {
             Ok(how) => {
                 ui::end(how);
                 save_log(state);
@@ -290,26 +319,16 @@ fn mobile_data(pairing: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Returns how it ended: "ok" when AltLoad was installed, "wait" when the iPhone has to
-/// restart first.
-fn run(opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Result<&'static str, String> {
-    ui::debug(&format!("altpair {}, state in {}", env!("CARGO_PKG_VERSION"), state.display()));
-    net::wait_for_vpn();
+/// The link to this iPhone, made in step 1 and checked before it's used.
+struct Linked {
+    pairing: PathBuf,
+    checking: std::sync::mpsc::Receiver<phone::Status>,
+    status: Option<phone::Status>,
+}
 
-    // The download and the anisette check don't need the user, so they run meanwhile.
-    let source = download::ipa_source(opts.ipa.as_deref().unwrap_or(download::LATEST_IPA));
-    let dest = state.join("downloads").join("AltLoad.ipa");
-    let wanted = match &source {
-        IpaSource::Url(url) => Some((url.clone(), dest.clone())),
-        IpaSource::Path(path) => {
-            download::looks_like_zip(path)?;
-            None
-        }
-    };
-    let mut prefetch = prefetch::start(opts.anisette.clone(), wanted)?;
-
-    // 1. Pairing, and what it can tell about the iPhone.
-    ui::step(1, "Pair your iPhone");
+/// Step 1: a pairing file, and a first look at the iPhone through it. None when
+/// Developer Mode is off and the rest has to wait for a restart (its card is shown).
+fn pair_step(opts: &Options, state: &Path, repair: &mut bool) -> Result<Option<Linked>, String> {
     let pairing = state.join(PAIRING_FILE);
     if let Some(path) = &opts.pairing_file {
         let bytes = fs::read(path).map_err(|e| format!("Couldn't read {path}: {e}"))?;
@@ -334,7 +353,100 @@ fn run(opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Re
         status = Some(phone::check(&pairing));
     }
     if let Some(phone::Status::DeveloperModeOff { shown }) = status {
-        return developer_mode_off(shown);
+        developer_mode_card(shown);
+        return Ok(None);
+    }
+    Ok(Some(Linked { pairing, checking, status }))
+}
+
+/// Waits for the check from step 1 and deals with what it found. False when Developer
+/// Mode is off (its card is shown).
+fn ready(linked: &mut Linked, opts: &Options, repair: &mut bool) -> Result<bool, String> {
+    if linked.status.is_none() {
+        ui::busy("Checking your iPhone…");
+        linked.status = linked.checking.recv().ok();
+    }
+    match linked.status {
+        Some(phone::Status::DeveloperModeOff { shown }) => {
+            developer_mode_card(shown);
+            return Ok(false);
+        }
+        Some(phone::Status::Refused) if phone::online() => mobile_data(&linked.pairing)?,
+        Some(phone::Status::PairAgain) => {
+            *repair = opts.pairing_file.is_none();
+            return Err("This iPhone no longer accepts the pairing file.".into());
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// What to download for `target` and where to keep it, or the local file to use.
+fn ipa_for(target: &Target, state: &Path) -> Result<Result<(prefetch::Wanted, PathBuf), PathBuf>, String> {
+    let downloads = state.join("downloads");
+    Ok(match target {
+        Target::AltLoad => Ok((prefetch::Wanted::Url(download::LATEST_IPA.into()), downloads.join("AltLoad.ipa"))),
+        Target::Store(store) => Ok((prefetch::Wanted::Store(*store), downloads.join(store.file_name()))),
+        Target::Ipa(given) => match download::ipa_source(given) {
+            IpaSource::Url(url) => Ok((prefetch::Wanted::Url(url), downloads.join("custom.ipa"))),
+            IpaSource::Path(path) => {
+                download::looks_like_zip(&path)?;
+                Err(path)
+            }
+        },
+    })
+}
+
+/// Waits for the prefetched IPA (trying once more if it failed) and returns where it is.
+fn collect_ipa(prefetch: &mut prefetch::Prefetch, opts: &Options, wanted: (prefetch::Wanted, PathBuf)) -> Result<PathBuf, String> {
+    let (wanted, dest) = wanted;
+    let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
+    let mut fetched = prefetch.ipa(&mut progress);
+    progress.close();
+    if let Err(why) = &fetched {
+        // iOS may have suspended this app while the user was in Settings.
+        ui::note(why);
+        ui::note("Trying again…");
+        *prefetch = prefetch::start(opts.anisette.clone(), Some((wanted, dest.clone())))?;
+        let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
+        fetched = prefetch.ipa(&mut progress);
+        progress.close();
+    }
+    let version = fetched?;
+    download::looks_like_zip(&dest)?;
+    let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    let mb = format!("{:.1} MB", size as f64 / 1_000_000.0);
+    ui::result(&if version.is_empty() { format!("Ready ({mb})") } else { format!("Ready: {version} ({mb})") });
+    Ok(dest)
+}
+
+/// Installs `target`. Returns how it ended: "ok" when it was installed, "wait" when the
+/// iPhone has to restart first.
+fn install(target: &Target, opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Result<&'static str, String> {
+    ui::debug(&format!("altpair {}, state in {}", env!("CARGO_PKG_VERSION"), state.display()));
+    net::wait_for_vpn();
+
+    // The download and the anisette check don't need the user, so they run meanwhile.
+    let source = ipa_for(target, state)?;
+    let wanted = source.as_ref().ok().map(|(w, d)| (w.clone(), d.clone()));
+    let mut prefetch = prefetch::start(opts.anisette.clone(), wanted.clone())?;
+
+    // 1. Pairing, and what it can tell about the iPhone.
+    ui::step(1, "Pair your iPhone");
+    let Some(mut linked) = pair_step(opts, state, repair)? else { return Ok("wait") };
+
+    // With --pause-vpn the tunnel's part of the checks comes first. What was fetched
+    // without the other VPN may have failed, so it starts again.
+    let mut pause_for_vpn = None;
+    if opts.pause_vpn {
+        if !ready(&mut linked, opts, repair)? {
+            return Ok("wait");
+        }
+        pause_for_vpn = Some(phone::udid(&linked.pairing).unwrap_or_default());
+        if !session::switch_vpn(false) {
+            return Err("Cancelled.".into());
+        }
+        prefetch = prefetch::start(opts.anisette.clone(), wanted)?;
     }
 
     // 2. Apple ID.
@@ -343,48 +455,20 @@ fn run(opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Re
     ui::result("Thanks");
 
     // 3. The IPA, usually here by now.
-    ui::step(3, "Download AltLoad");
+    ui::step(3, &format!("Download {}", target.name()));
     let ipa = match source {
-        IpaSource::Path(path) => {
+        Err(path) => {
             ui::result("Using the local file");
             fs::canonicalize(&path).unwrap_or(path)
         }
-        IpaSource::Url(url) => {
-            let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
-            let mut fetched = prefetch.ipa(&mut progress);
-            progress.close();
-            if let Err(why) = &fetched {
-                // iOS may have suspended this app while the user was in Settings.
-                ui::note(why);
-                ui::note("Trying again…");
-                prefetch = prefetch::start(opts.anisette.clone(), Some((url, dest.clone())))?;
-                let mut progress = ui::Progress::new(term::is_tty(libc::STDOUT_FILENO));
-                fetched = prefetch.ipa(&mut progress);
-                progress.close();
-            }
-            fetched?;
-            download::looks_like_zip(&dest)?;
-            let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-            ui::result(&format!("Ready ({:.1} MB)", size as f64 / 1_000_000.0));
-            dest
-        }
+        Ok(wanted) => collect_ipa(&mut prefetch, opts, wanted)?,
     };
     let anisette = prefetch.anisette()?;
 
     // 4. Install. Asks for the team when there are several and none is saved.
     ui::step(4, "Install");
-    if status.is_none() {
-        ui::busy("Checking your iPhone…");
-        status = checking.recv().ok();
-    }
-    match status {
-        Some(phone::Status::DeveloperModeOff { shown }) => return developer_mode_off(shown),
-        Some(phone::Status::Refused) if phone::online() => mobile_data(&pairing)?,
-        Some(phone::Status::PairAgain) => {
-            *repair = opts.pairing_file.is_none();
-            return Err("This iPhone no longer accepts the pairing file.".into());
-        }
-        _ => {}
+    if pause_for_vpn.is_none() && !ready(&mut linked, opts, repair)? {
+        return Ok("wait");
     }
     let saved_team = state.join(TEAM_FILE);
     let team = match &opts.team {
@@ -395,27 +479,112 @@ fn run(opts: &Options, state: &Path, login: &mut Login, repair: &mut bool) -> Re
             .and_then(|t| teams::parse_saved(&t, &login.apple_id))
             .unwrap_or_default(),
     };
+    let job = Job { target, ipa: &ipa, team: &team, extensions: opts.extensions_mode(), anisette: &anisette, pairing: &linked.pairing, give_sign_in: !opts.no_sign_in, pause_for_vpn };
+    let app = sign_and_install(&job, login, state)?;
+    finish(&app, target, &team, opts, &saved_team, &login.apple_id);
+    Ok("ok")
+}
+
+/// One app to sign and install, with everything it needs.
+struct Job<'a> {
+    target: &'a Target,
+    ipa: &'a Path,
+    team: &'a str,
+    extensions: i32,
+    anisette: &'a str,
+    pairing: &'a Path,
+    give_sign_in: bool,
+    /// With --pause-vpn, this iPhone's UDID ("" when it wouldn't say).
+    pause_for_vpn: Option<String>,
+}
+
+/// Signs and installs, gives the app this iPhone's pairing when it reads one, and
+/// remembers it for --refresh.
+fn sign_and_install(job: &Job, login: &Login, state: &Path) -> Result<session::Installed, String> {
     let app = session::run(session::Request {
         apple_id: login.apple_id.clone(),
         password: login.password.clone(),
-        anisette,
-        pairing_file: pairing.to_string_lossy().into_owned(),
-        ipa: ipa.to_string_lossy().into_owned(),
+        anisette: job.anisette.to_string(),
+        pairing_file: job.pairing.to_string_lossy().into_owned(),
+        ipa: job.ipa.to_string_lossy().into_owned(),
         server_id: server_id(state)?,
-        team: team.clone(),
+        team: job.team.to_string(),
+        extensions: job.extensions,
+        give_sign_in: job.give_sign_in,
+        pause_for_vpn: job.pause_for_vpn.clone(),
     })
     .map_err(|e| failure_text(&e))?;
 
-    // AltLoad itself starts out paired; another IPA has no use for this.
+    let store = match job.target {
+        Target::Store(s) => Some(*s),
+        _ => None,
+    };
+    // AltLoad itself starts out paired.
     if app.bundle_id.starts_with("com.mirazbakis.altload") {
         ui::busy("Setting up AltLoad…");
-        match phone::hand_over(&pairing, &app.bundle_id, &app.udid) {
+        match phone::hand_over(job.pairing, &app.bundle_id, &app.udid) {
             Ok(()) => ui::log("pairing handed over"),
             Err(e) => ui::log(&format!("hand over: {e}")),
         }
+    } else if let Some(home) = catalog::pairing_home(&app.bundle_id, store) {
+        // SideStore and the apps like it read this iPhone's pairing file from their Documents.
+        let name = if app.app_name.is_empty() { job.target.name() } else { app.app_name.clone() };
+        ui::busy(&format!("Giving {name} your pairing…"));
+        let anisette = match home {
+            catalog::PairingHome::SideStore(_) => sidestore_anisette(),
+            _ => String::new(),
+        };
+        match phone::give_pairing(job.pairing, &app.bundle_id, home, state, &anisette) {
+            Ok(()) => ui::note(&format!("{name} has this iPhone's pairing file. If it still asks for one, restart your iPhone.")),
+            Err(e) => {
+                ui::log(&format!("pairing: {e}"));
+                ui::note(&format!("Couldn't give {name} the pairing file. Import ~/.altload/{PAIRING_FILE} in the app instead."));
+            }
+        }
     }
-    finish(&app, &team, opts, &saved_team, &login.apple_id);
-    Ok("ok")
+
+    let now = unix_now();
+    let source = match job.target {
+        Target::Ipa(given) => match download::ipa_source(given) {
+            IpaSource::Url(url) => url,
+            IpaSource::Path(_) => job.ipa.to_string_lossy().into_owned(),
+        },
+        _ => String::new(),
+    };
+    records::remember(
+        state,
+        records::Record {
+            bundle_id: app.bundle_id.clone(),
+            name: if app.app_name.is_empty() { job.target.name() } else { app.app_name.clone() },
+            store: job.target.store_name().to_string(),
+            channel: if store.is_some_and(catalog::Store::nightly) { "nightly" } else { "stable" }.to_string(),
+            version: app.app_version.clone(),
+            expires: app.expiration_unix,
+            apple_id: login.apple_id.clone(),
+            team_id: app.team_id.clone(),
+            extensions: job.extensions,
+            source,
+            updated: now,
+        },
+    );
+    Ok(app)
+}
+
+/// The anisette server SideStore should sign in with. Checked only when needed.
+fn sidestore_anisette() -> String {
+    let check = || -> Option<String> {
+        let client = download::client().ok()?;
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        Some(rt.block_on(anisette::for_sidestore(&client)))
+    };
+    check().unwrap_or_else(|| "https://mac-ani.jkcoxson.com".into())
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn pair_now(state: &Path, pairing: &Path) -> Result<(), String> {
@@ -430,20 +599,12 @@ fn pair_now(state: &Path, pairing: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Not a failure: the rest has to wait for a restart.
-fn developer_mode_off(shown: bool) -> Result<&'static str, String> {
-    developer_mode_card(shown);
-    Ok("wait")
-}
-
-fn finish(app: &session::Installed, team: &str, opts: &Options, saved_team: &Path, apple_id: &str) {
-    let name = if app.app_name.is_empty() { "AltLoad" } else { app.app_name.as_str() };
+fn finish(app: &session::Installed, target: &Target, team: &str, opts: &Options, saved_team: &Path, apple_id: &str) {
+    let fallback = target.name();
+    let name = if app.app_name.is_empty() { fallback.as_str() } else { app.app_name.as_str() };
     let shown = if app.app_version.is_empty() { name.to_string() } else { format!("{name} {}", app.app_version) };
     ui::result("Done");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = unix_now();
     let used = teams::from_details(&app.details);
     if let (None, Some((t, _))) = (&opts.team, &used) {
         // Not fatal: the choice is only a shortcut for next time.
@@ -463,13 +624,30 @@ fn finish(app: &session::Installed, team: &str, opts: &Options, saved_team: &Pat
     for line in summary::lines(&shown, &label, free, app.expiration_unix, now) {
         ui::note(&line);
     }
-    finished_card();
+    match sign_in_result(&app.details).as_deref() {
+        Some("given") => ui::note(&format!(
+            "{name} gets your Apple ID when you first open it, so you don't have to type it there. Apple may still ask for a code once."
+        )),
+        Some(why) => {
+            ui::log(&format!("sign-in: {why}"));
+            ui::note(&format!("Your Apple ID couldn't be given to {name}, so sign in there yourself."));
+        }
+        None => {}
+    }
+    finished_card(name);
 }
 
-fn finished_card() {
+/// What the core says about signing the app in: "given", why not, or None when the app
+/// has no sign-in or --no-sign-in was used.
+fn sign_in_result(details: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(details).ok()?["signIn"].as_str().map(str::to_string)
+}
+
+fn finished_card(name: &str) {
+    let then = format!("Tap your email there, then Trust. Then open {name} from your Home Screen.");
     ui::card(
         "Last thing: trust your Apple ID",
-        &["Tap your email there, then Trust. Then open AltLoad from your Home Screen."],
+        &[then.as_str()],
         &["Settings", "General", "VPN & Device Management", "Your Apple ID", "Trust"],
     );
 }
@@ -543,7 +721,7 @@ fn demo(opts: &Options) -> ExitCode {
     pause(2500);
     ui::note("App: AltLoad 2.0.0");
     ui::note("Free Apple IDs last 7 days.");
-    finished_card();
+    finished_card("AltLoad");
     ui::end("ok");
     pause(60_000);
     ExitCode::SUCCESS

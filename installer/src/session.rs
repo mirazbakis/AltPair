@@ -6,9 +6,10 @@ use std::ptr;
 use std::sync::mpsc::{channel, Sender};
 
 use altload_ffi::{
-    altload_install_result_free, altload_install_session_cancel, altload_install_session_free,
-    altload_install_session_new, altload_install_session_respond, altload_install_session_run,
-    AltLoadEndpoint, AltLoadInstallConfig, AltLoadInstallResult, AltLoadInstallSession,
+    altload_account_session_run, altload_install_result_free, altload_install_session_cancel,
+    altload_install_session_free, altload_install_session_new, altload_install_session_respond,
+    altload_install_session_run, altload_renew_profiles_run, AltLoadEndpoint, AltLoadInstallConfig,
+    AltLoadInstallResult, AltLoadInstallSession,
 };
 
 use crate::prompts::{self, Cert};
@@ -28,6 +29,12 @@ pub struct Request {
     pub server_id: String,
     /// The developer team to sign with, or empty for the account's first.
     pub team: String,
+    /// What happens to app extensions: 0 keep, 1 sign with the main profile, 2 remove.
+    pub extensions: i32,
+    /// Sign the app in with the same Apple ID, if it's one that has a sign-in.
+    pub give_sign_in: bool,
+    /// Stop for a VPN switch before the app goes onto the iPhone: its UDID, or "".
+    pub pause_for_vpn: Option<String>,
 }
 
 pub struct Installed {
@@ -45,7 +52,8 @@ pub struct Installed {
 enum Event {
     Progress(String, f64),
     Prompt(i32, String),
-    Done(Result<Installed, String>),
+    /// The work is over; its result is on the result channel.
+    Done,
 }
 
 // The core's team and account calls are C symbols in its library. Its Rust
@@ -57,6 +65,8 @@ extern "C" {
     fn altload_install_session_details(session: *mut AltLoadInstallSession) -> *mut c_char;
     fn altload_string_free(s: *mut c_char);
     fn altload_install_session_ask_team(session: *mut AltLoadInstallSession, ask: bool);
+    fn altload_install_session_give_sign_in(session: *mut AltLoadInstallSession, give: bool);
+    fn altload_install_session_pause_for_vpn(session: *mut AltLoadInstallSession, udid: *const c_char);
 }
 
 /// The callbacks' context: where to send what the core reports.
@@ -106,17 +116,97 @@ pub fn run(req: Request) -> Result<Installed, String> {
     drive(move |session, tx| run_blocking(session, tx, req))
 }
 
+/// Renews installed apps in place with new profiles. Nothing is downloaded or
+/// reinstalled. The IPA in `req` is ignored. Returns the core's
+/// {"results":[{"bundleId","status","reason","expires"}]}.
+pub fn renew(mut req: Request, bundle_ids: Vec<String>) -> Result<serde_json::Value, String> {
+    drive(move |session, tx| {
+        let strings = Strings::new(&mut req)?;
+        strings.use_team(session);
+        let endpoint = strings.endpoint();
+        let config = strings.config(&endpoint);
+        let request = CString::new(serde_json::json!({ "bundleIds": bundle_ids }).to_string())
+            .map_err(|_| "A bundle ID contains a NUL byte.".to_string())?;
+        call(tx, |ctx, out| unsafe {
+            altload_renew_profiles_run(session.0, &config, request.as_ptr(), Some(on_progress), Some(on_prompt), ctx, out)
+        })
+    })
+}
+
+/// One request to the Apple ID's developer account: {"op":"overview"},
+/// {"op":"revoke","serials":[…]} or {"op":"export","path":…,"exportPassword":…}.
+/// Returns the account overview the core sends back.
+pub fn account(mut req: Request, request: serde_json::Value) -> Result<serde_json::Value, String> {
+    drive(move |session, tx| {
+        let strings = Strings::new(&mut req)?;
+        let mut request = request;
+        if !strings.team.as_bytes().is_empty() {
+            request["teamId"] = serde_json::Value::String(strings.team.to_string_lossy().into_owned());
+        }
+        let mut text = request.to_string();
+        // The export password is in the request; it is zeroed with its copies below.
+        if let Some(serde_json::Value::String(p)) = request.get_mut("exportPassword") {
+            term::wipe(p);
+        }
+        let request = CString::new(text.as_str()).map_err(|_| "A setting contains a NUL byte.".to_string());
+        term::wipe(&mut text);
+        let request = request?;
+        let result = call(tx, |ctx, out| unsafe {
+            altload_account_session_run(
+                session.0,
+                strings.apple_id.as_ptr(),
+                strings.password.as_ptr(),
+                strings.anisette.as_ptr(),
+                request.as_ptr(),
+                Some(on_progress),
+                Some(on_prompt),
+                ctx,
+                out,
+            )
+        });
+        let mut secret = request.into_bytes();
+        secret.fill(0);
+        result
+    })
+}
+
+/// Runs a core call that answers with JSON (0) or an error message (anything else).
+fn call(
+    tx: &Sender<Event>,
+    run: impl FnOnce(*mut c_void, *mut *mut c_char) -> i32,
+) -> Result<serde_json::Value, String> {
+    let ctx = Box::new(Ctx { tx: tx.clone() });
+    let mut out: *mut c_char = ptr::null_mut();
+    let rc = run(&*ctx as *const Ctx as *mut c_void, &mut out);
+    let text = unsafe {
+        let t = text(out);
+        if !out.is_null() {
+            altload_string_free(out);
+        }
+        t
+    };
+    drop(ctx);
+    if rc == 0 {
+        serde_json::from_str(&text).map_err(|e| format!("The answer couldn't be read ({e})."))
+    } else if text.is_empty() {
+        Err(format!("It didn't work (code {rc})."))
+    } else {
+        Err(text)
+    }
+}
+
 /// Runs `work` on a worker thread with a fresh core session, while this thread
 /// shows progress and answers the core's prompts.
-fn drive(
-    work: impl FnOnce(SessionPtr, &Sender<Event>) -> Result<Installed, String> + Send + 'static,
-) -> Result<Installed, String> {
+fn drive<T: Send + 'static>(
+    work: impl FnOnce(SessionPtr, &Sender<Event>) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     let session = altload_install_session_new();
     if session.is_null() {
         return Err("Couldn't start an install session.".into());
     }
     let session = SessionPtr(session);
     let (tx, rx) = channel::<Event>();
+    let (done_tx, done_rx) = channel::<Result<T, String>>();
 
     let worker = {
         let tx = tx.clone();
@@ -125,7 +215,8 @@ fn drive(
             .spawn(move || {
                 let session = session;
                 let outcome = work(session, &tx);
-                let _ = tx.send(Event::Done(outcome));
+                let _ = done_tx.send(outcome);
+                let _ = tx.send(Event::Done);
             })
             .map_err(|e| format!("Couldn't start the install thread: {e}"))?
     };
@@ -133,7 +224,6 @@ fn drive(
 
     let tty = term::is_tty(libc::STDOUT_FILENO);
     let mut progress = Progress::new(tty);
-    let mut outcome = Err("The install stopped unexpectedly.".to_string());
     for event in rx {
         match event {
             Event::Progress(stage, fraction) => progress.write(&stage, fraction),
@@ -147,67 +237,103 @@ fn drive(
                     unsafe { altload_install_session_cancel(session.0) };
                 }
             }
-            Event::Done(result) => {
-                outcome = result;
-                break;
-            }
+            Event::Done => break,
         }
     }
     progress.close();
     let _ = worker.join();
+    let outcome = done_rx.try_recv().unwrap_or_else(|_| Err("The install stopped unexpectedly.".to_string()));
     unsafe { altload_install_session_free(session.0) };
     outcome
 }
 
-fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Result<Installed, String> {
-    let apple_id = std::mem::take(&mut req.apple_id);
-    let mut password = std::mem::take(&mut req.password);
-    let anisette = std::mem::take(&mut req.anisette);
-    let pairing = std::mem::take(&mut req.pairing_file);
-    let ipa = std::mem::take(&mut req.ipa);
-    let server_id = std::mem::take(&mut req.server_id);
-    let team = std::mem::take(&mut req.team);
-    let c = |s: &str| CString::new(s).map_err(|_| "A setting contains a NUL byte.".to_string());
-    let apple_id = c(&apple_id)?;
-    let password_c = c(&password);
-    term::wipe(&mut password);
-    let password_c = password_c?;
-    let anisette = c(&anisette)?;
-    let pairing = c(&pairing)?;
-    let ipa = c(&ipa)?;
-    let server_id = c(&server_id)?;
-    let host = c(VPN_TARGET)?;
-    let host_name = c(HOST_NAME)?;
-    let machine = c(MACHINE_NAME)?;
-    let device = c(DEVICE_NAME)?;
-    let team = c(&team)?;
-    unsafe {
-        altload_install_session_set_team(session.0, team.as_ptr());
-        altload_install_session_ask_team(session.0, true);
+/// The C strings behind one config. The password is zeroed when this is dropped.
+struct Strings {
+    apple_id: CString,
+    password: CString,
+    anisette: CString,
+    pairing: CString,
+    ipa: CString,
+    server_id: CString,
+    host: CString,
+    host_name: CString,
+    machine: CString,
+    device: CString,
+    team: CString,
+    extensions: i32,
+}
+
+impl Strings {
+    fn new(req: &mut Request) -> Result<Self, String> {
+        let c = |s: &str| CString::new(s).map_err(|_| "A setting contains a NUL byte.".to_string());
+        let mut password = std::mem::take(&mut req.password);
+        let password_c = c(&password);
+        term::wipe(&mut password);
+        Ok(Strings {
+            password: password_c?,
+            apple_id: c(&std::mem::take(&mut req.apple_id))?,
+            anisette: c(&std::mem::take(&mut req.anisette))?,
+            pairing: c(&std::mem::take(&mut req.pairing_file))?,
+            ipa: c(&std::mem::take(&mut req.ipa))?,
+            server_id: c(&std::mem::take(&mut req.server_id))?,
+            host: c(VPN_TARGET)?,
+            host_name: c(HOST_NAME)?,
+            machine: c(MACHINE_NAME)?,
+            device: c(DEVICE_NAME)?,
+            team: c(&std::mem::take(&mut req.team))?,
+            extensions: req.extensions.clamp(0, 2),
+        })
     }
 
-    let endpoint = AltLoadEndpoint {
-        host: host.as_ptr(),
-        port: REMOTE_PAIRING_PORT,
-        identifier: ptr::null(),
-        auth_tag: ptr::null(),
-    };
-    let config = AltLoadInstallConfig {
-        apple_id: apple_id.as_ptr(),
-        password: password_c.as_ptr(),
-        anisette_url: anisette.as_ptr(),
-        pairing_file_path: pairing.as_ptr(),
-        host_name: host_name.as_ptr(),
-        endpoints: &endpoint,
-        endpoint_count: 1,
-        ipa_path: ipa.as_ptr(),
-        device_name: device.as_ptr(),
-        machine_name: machine.as_ptr(),
-        server_id: server_id.as_ptr(),
-        // No extra capabilities; extensions kept as they are (mode 0).
-        capabilities: ptr::null(),
-        extensions_mode: 0,
-    };
+    fn endpoint(&self) -> AltLoadEndpoint {
+        AltLoadEndpoint { host: self.host.as_ptr(), port: REMOTE_PAIRING_PORT, identifier: ptr::null(), auth_tag: ptr::null() }
+    }
+
+    fn config(&self, endpoint: &AltLoadEndpoint) -> AltLoadInstallConfig {
+        AltLoadInstallConfig {
+            apple_id: self.apple_id.as_ptr(),
+            password: self.password.as_ptr(),
+            anisette_url: self.anisette.as_ptr(),
+            pairing_file_path: self.pairing.as_ptr(),
+            host_name: self.host_name.as_ptr(),
+            endpoints: endpoint,
+            endpoint_count: 1,
+            ipa_path: self.ipa.as_ptr(),
+            device_name: self.device.as_ptr(),
+            machine_name: self.machine.as_ptr(),
+            server_id: self.server_id.as_ptr(),
+            // No extra capabilities.
+            capabilities: ptr::null(),
+            extensions_mode: self.extensions,
+        }
+    }
+
+    /// Sets the team on the session, and asks for one when there are several.
+    fn use_team(&self, session: SessionPtr) {
+        unsafe {
+            altload_install_session_set_team(session.0, self.team.as_ptr());
+            altload_install_session_ask_team(session.0, true);
+        }
+    }
+}
+
+impl Drop for Strings {
+    fn drop(&mut self) {
+        let mut secret = std::mem::take(&mut self.password).into_bytes();
+        secret.fill(0);
+    }
+}
+
+fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Result<Installed, String> {
+    unsafe { altload_install_session_give_sign_in(session.0, req.give_sign_in) };
+    if let Some(udid) = req.pause_for_vpn.take() {
+        let udid = CString::new(udid).unwrap_or_default();
+        unsafe { altload_install_session_pause_for_vpn(session.0, udid.as_ptr()) };
+    }
+    let strings = Strings::new(&mut req)?;
+    strings.use_team(session);
+    let endpoint = strings.endpoint();
+    let config = strings.config(&endpoint);
 
     let ctx = Box::new(Ctx { tx: tx.clone() });
     let mut out = AltLoadInstallResult {
@@ -231,10 +357,7 @@ fn run_blocking(session: SessionPtr, tx: &Sender<Event>, mut req: Request) -> Re
         )
     };
 
-    // Zero the password copy before it is freed.
-    let mut secret = password_c.into_bytes();
-    secret.fill(0);
-    drop(secret);
+    drop(strings);
 
     let result = if rc == 0 {
         let details = unsafe {
@@ -266,8 +389,33 @@ fn answer(kind: i32, json: &str) -> String {
     match kind {
         prompts::TWO_FACTOR => ask_two_factor(json),
         prompts::TEAM => ask_team(json),
+        prompts::VPN => ask_switch(json),
         prompts::REVOKE_CERTS => ask_revoke(&prompts::certs_from_json(json)),
         _ => "abort".into(),
+    }
+}
+
+/// Waits until the user has switched VPNs.
+fn ask_switch(json: &str) -> String {
+    let tunnel = serde_json::from_str::<serde_json::Value>(json).is_ok_and(|v| v["need"] == "tunnel");
+    if switch_vpn(tunnel) { "go" } else { "abort" }.into()
+}
+
+/// Asks for the AltLoad tunnel, or for the VPN that reaches Apple. False to stop.
+pub fn switch_vpn(tunnel: bool) -> bool {
+    let (title, line) = if tunnel {
+        ("Switch to the AltLoad tunnel", "Turn your own VPN off and the AltLoad tunnel in WireGuard on.")
+    } else {
+        ("Switch to your own VPN", "Turn the AltLoad tunnel off and the VPN you need for Apple on.")
+    };
+    ui::card(title, &[line, "Then come back here."], &[]);
+    let options = [("It's on, continue", "y"), ("Stop", "n")];
+    loop {
+        match ui::ask(Kind::Choice, title, "      Return when it's on, n to stop: ", &options).as_deref().map(str::trim) {
+            None | Some("n" | "N") => return false,
+            Some(_) if tunnel && !crate::net::vpn_is_on() => ui::note("The AltLoad tunnel isn't on yet."),
+            Some(_) => return true,
+        }
     }
 }
 

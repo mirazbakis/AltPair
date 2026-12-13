@@ -93,18 +93,29 @@ pub fn eprint_wrapped(text: &str) {
 
 pub const STEPS: [&str; 4] = ["Pair", "Sign in", "Download", "Install"];
 
+/// The steps of this run, shown as a bar on the page. An install has `STEPS`.
+pub fn set_steps(steps: &[&str]) {
+    with(|p| p.steps = steps.iter().map(|s| s.to_string()).collect());
+}
+
+/// The page's heading while it runs, and the line under "All done" at the end.
+pub fn set_heading(title: &str, sub: &str, done: &str) {
+    with(|p| p.heading = Some((title.into(), sub.into(), done.into())));
+}
+
 /// "[n/4] what" at the start of a step.
 pub fn step(n: u32, what: &str) {
     log(&format!("[{n}] {what}"));
-    with(|p| {
+    let count = with(|p| {
         p.step = n;
         p.notes.clear();
         p.card = None;
         p.stage = format!("{what}…");
         p.percent = -1;
+        if p.steps.is_empty() { STEPS.len() } else { p.steps.len() }
     });
     println!();
-    println!("{}", fit(&format!("[{n}/{}] {what}", STEPS.len()), WIDTH));
+    println!("{}", fit(&format!("[{n}/{count}] {what}"), WIDTH));
 }
 
 /// The indented result line that ends a step.
@@ -234,6 +245,9 @@ struct Card {
 
 #[derive(Default)]
 struct State {
+    steps: Vec<String>,
+    /// Title, the line under it, and the line under "All done".
+    heading: Option<(String, String, String)>,
     step: u32,
     notes: Vec<String>,
     card: Option<Card>,
@@ -254,8 +268,14 @@ fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
 
 pub fn page_state() -> String {
     with(|p| {
+        let steps: Vec<String> =
+            if p.steps.is_empty() { STEPS.iter().map(|s| s.to_string()).collect() } else { p.steps.clone() };
+        let (title, sub, done) = p.heading.clone().unwrap_or_default();
         serde_json::json!({
-            "steps": STEPS,
+            "steps": steps,
+            "title": title,
+            "sub": sub,
+            "done": done,
             "step": p.step,
             "notes": p.notes,
             "card": p.card.as_ref().map(|c| serde_json::json!({

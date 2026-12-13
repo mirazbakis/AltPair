@@ -88,6 +88,27 @@ async fn is_alive(client: reqwest::Client, address: String) -> bool {
         .unwrap_or(false)
 }
 
+/// Servers SideStore can sign in with, best first. AltLoad's own sign-in doesn't use these.
+const FOR_SIDESTORE: [&str; 3] = ["https://mac-ani.jkcoxson.com", "https://new.ani.sidestore.io", "https://anisette.lillq.me"];
+
+/// The server to give SideStore: the first that answers and describes itself in a way
+/// Apple accepts. A server calling the Mac "macOS" gets HTTP 503 from Apple.
+pub async fn for_sidestore(client: &reqwest::Client) -> String {
+    for address in FOR_SIDESTORE {
+        let url = format!("{address}/v3/client_info");
+        let Ok(resp) = client.get(url).timeout(Duration::from_secs(5)).send().await else { continue };
+        if resp.status() != reqwest::StatusCode::OK {
+            continue;
+        }
+        let Ok(body) = resp.bytes().await else { continue };
+        let info = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
+        if info["client_info"].as_str().is_some_and(|i| !i.contains("<macOS;")) {
+            return address.to_string();
+        }
+    }
+    FOR_SIDESTORE[0].to_string()
+}
+
 /// How many answering servers are enough: the core tries two per sign-in.
 const ENOUGH: usize = 2;
 /// How long better-placed servers get once enough have answered.

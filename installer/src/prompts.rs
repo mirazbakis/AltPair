@@ -8,6 +8,8 @@ pub const TWO_FACTOR: i32 = 1;
 pub const REVOKE_CERTS: i32 = 2;
 /// Kind 3: the account has several teams. Answer a team ID, "" for the first, or "abort".
 pub const TEAM: i32 = 3;
+/// {"need":"tunnel"} or {"need":"internet"}: which VPN has to be on now.
+pub const VPN: i32 = 4;
 
 pub struct Cert {
     pub serial: String,

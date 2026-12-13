@@ -52,12 +52,12 @@ function ask(card,a){
  (a.options||[]).forEach((o,n)=>{const b=el("button",n||a.kind!=="choice"?"alt":"",o.label);b.onclick=()=>send(a.id,o.value);card.append(b)});
 }
 function draw(s){
- const st=$("steps");st.replaceChildren();
+ const st=$("steps");st.replaceChildren();st.hidden=!s.step&&!!s.ask;
  s.steps.forEach((n,i)=>{const d=el("div",i+1<s.step||s.end==="ok"?"ok":i+1===s.step?"on":"");d.append(el("i"),el("span","",n));st.append(d)});
  const m=$("main");m.replaceChildren();
- if(s.end==="ok"){$("title").textContent="All done";$("sub").textContent="AltLoad is on your iPhone."}
+ if(s.end==="ok"){$("title").textContent="All done";$("sub").textContent=s.done||"AltLoad is on your iPhone."}
  else if(s.end==="wait"){$("title").textContent="Almost there";$("sub").textContent="Do this, then run altpair again."}
- else{$("title").textContent="AltLoad Installation";$("sub").textContent="Do what the box says. altpair does the rest."}
+ else{$("title").textContent=s.title||"AltLoad Installation";$("sub").textContent=s.sub||"Do what the box says. altpair does the rest."}
  const c=s.card;
  if(c||s.ask||s.stage){
   const k=el("div","card"+(s.end==="bad"?" bad":s.end==="ok"?" good":""));

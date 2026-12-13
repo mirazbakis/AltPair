@@ -14,6 +14,9 @@
 - **Wi-Fi or mobile data (beta).** On mobile data it guides you through Airplane Mode and carries on by itself
 - **AltLoad opens ready.** altpair hands it the pairing, so you don't pair twice
 - **Faster every time.** The program, the IPA, the pairing, the team and the port are kept, and only what changed is downloaded
+- **Other apps too.** AltStore, SideStore, LiveContainer + SideStore, Husk, UTM, MeloNX and Madeira, the same newest builds the AltLoad app installs. SideStore and the apps like it get your pairing file, so they're ready when they open
+- **Refresh without reinstalling.** `--refresh` renews what altpair installed in place, and only signs an app again when it has to
+- **Your apps and your certificates.** See what's sideloaded and how many days each has left, remove an app, and look at, revoke or export your certificates
 
 > [!WARNING]
 > **Open Minis has been removed from the App Store and TestFlight.** If you have it, keep it. See [Where it runs](#where-it-runs) for what else works.
@@ -22,7 +25,7 @@
 
 - An iPhone on iOS 27 or later. Wi-Fi, or mobile data (beta).
 - An Apple ID. A free one works. The app is then valid for 7 days per signing.
-- [WireGuard](https://apps.apple.com/app/wireguard/id1441195209), free on the App Store, with the [AltLoad tunnel](https://altload.org/AltLoad.conf) added to it.
+- [WireGuard](https://apps.apple.com/app/wireguard/id1441195209), free on the App Store, with the [AltLoad tunnel](https://altload.org/AltLoad.conf) added to it. It's the same tunnel as SideStore's, so one of them is enough.
 - A Linux shell app, below.
 
 ## Where it runs
@@ -42,9 +45,11 @@
    wget -qO- https://altload.org/install.sh | sh
    ```
 
-3. Do what the box says. It shows where to tap for pairing, asks for your Apple ID, and tells you when it's done.
+3. Choose what to do: install AltLoad, AltStore, SideStore or another app, or refresh your apps. Then do what the box says. It shows where to tap for pairing, asks for your Apple ID, and tells you when it's done.
 
 That's all. Not sure your iPhone is ready? `altpair --doctor` checks it.
+
+To skip the question, say it with a flag: `altpair --app sidestore` installs SideStore, and `altpair --refresh` renews your apps. Free Apple IDs last 7 days, so I run `--refresh` every few days.
 
 `--terminal` asks in the terminal instead of the page. `--verbose` (`-v`), `--version` and `--help` work too.
 
@@ -107,7 +112,7 @@ All of it is AltLoad's own Rust core ([`core/`](https://github.com/mirazbakis/Al
 
 ### 3. Trust and open
 
-altpair puts this iPhone's pairing file into the AltLoad it installed, unless that one already has a pairing. Trust your Apple ID in Settings › General › VPN & Device Management. Then open AltLoad.
+altpair puts this iPhone's pairing file into the AltLoad it installed, unless that one already has a pairing. SideStore, LiveContainer + SideStore, AltStore, Husk and Madeira get it too, where each of them looks for it. Trust your Apple ID in Settings › General › VPN & Device Management. Then open AltLoad.
 
 ## Security
 
@@ -115,7 +120,7 @@ What leaves the phone:
 
 - Your Apple ID sign-in, sent to Apple. The password goes to Apple only.
 - A request to an anisette server. Sign-in needs anisette data. The installer checks a built-in list of community servers (`/v3/client_info`, 5 s) and stops as soon as it knows the two it will use. You can pick one first with `--anisette`.
-- The IPA download from GitHub (`github.com/mirazbakis/AltLoad/releases`), or from altload.org when GitHub doesn't answer, unless you pass `--ipa`.
+- The IPA download from GitHub (`github.com/mirazbakis/AltLoad/releases`), or from altload.org when GitHub doesn't answer, unless you pass `--ipa`. With `--app`, the app's own source or its GitHub releases are asked for the newest build, and the IPA comes from there.
 
 What does not:
 
@@ -130,7 +135,17 @@ What does not:
 
 | Flag | Meaning |
 | --- | --- |
+| `--app <name>` | Install another app instead of AltLoad: `altstore`, `altstore-beta`, `sidestore`, `sidestore-nightly`, `livecontainer`, `livecontainer-nightly`, `husk`, `utm`, `melonx` or `madeira` |
 | `--ipa <url\|path>` | Install this IPA instead of AltLoad's latest release |
+| `--extensions keep\|main\|remove` | App extensions: their own App IDs (`keep`, the default), the app's profile (`main`), or left out (`remove`). The last two save App IDs on a free Apple ID |
+| `--no-sign-in` | Don't sign AltLoad, AltStore or SideStore in with the Apple ID you install them with. Without it, the app gets your Apple ID and password on first open, so you don't type them again. No other app ever gets them |
+| `--pause-vpn` | For when you need another VPN to reach Apple: altpair says when to switch, and waits |
+| `--refresh` | Renew the apps altpair installed, in place. An app is installed again only when it has to be signed again |
+| `--list` | The sideloaded apps on this iPhone, with the days they have left |
+| `--remove <bundle ID>` | Remove an app. It asks first. The bundle ID before the team ID is enough |
+| `--certs` | Your Apple ID's certificates, teams and App IDs left |
+| `--revoke <serial>` | Revoke a certificate (serial from `--certs`). It asks first |
+| `--export-cert <path>` | Save altpair's signing certificate and its key as a `.p12`, with a password you choose |
 | `--repair` | Pair again even when a pairing file is saved |
 | `--pairing-file <path>` | Use a pairing file you already have |
 | `--anisette <url>` | Anisette server to try first. Must be `https://` |
@@ -147,7 +162,7 @@ What does not:
 | `ALTPAIR_APPLE_ID` | Apple ID email. Skips that question |
 | `ALTPAIR_PASSWORD` | Apple ID password. Skips that question |
 
-The state directory is `~/.altload`. It keeps the saved pairing file, the chosen team, the last IPA, the pairing service's port and the signing state from AltLoad's core (certificate key and anisette state).
+The state directory is `~/.altload`. It keeps the saved pairing file, the chosen team, the last IPAs, the pairing service's port, the signing state from AltLoad's core (certificate key and anisette state), and `apps.json`: what altpair installed (bundle ID, name, store and channel, version, expiry and Apple ID), which `--refresh` and `--list` read.
 
 Exit codes: 0 ok, 1 failure, 2 usage.
 
@@ -160,7 +175,7 @@ cargo build --release --target aarch64-unknown-linux-musl
 # output: target/aarch64-unknown-linux-musl/release/altpair
 ```
 
-For iSH, build for `i686-unknown-linux-musl` instead.
+For iSH, build for `i586-unknown-linux-musl` instead, and add `-C target-feature=+sse,+sse2 -C no-vectorize-slp -C no-vectorize-loops` to `RUSTFLAGS`. iSH gets one SSE instruction wrong, and this keeps it out.
 
 It depends on AltLoad's `core`, pinned to an AltLoad commit in `installer/Cargo.toml`. It pins the same idevice revision as the core.
 
