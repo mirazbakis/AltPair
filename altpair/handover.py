@@ -1,0 +1,191 @@
+# altpair. Copyright (C) 2026 Miraz Bakis
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
+"""Signs AltStore, SideStore and the others in with the Apple ID used to
+install them. A small library (assets/AltLoadSignIn.dylib, source in
+assets/src) is added to the app before signing; after the install the
+sign-in is left in the app's Library folder, and the library moves it into
+the app's own Keychain the first time the app opens, then deletes the file."""
+
+import json
+import os
+import struct
+
+LIBRARY_NAME = "AltLoadSignIn.dylib"
+FILE = "Library/altload-signin.json"
+
+MH_MAGIC_64 = 0xFEEDFACF
+FAT_MAGIC = 0xCAFEBABE
+HEADER = 32
+LC_SEGMENT_64 = 0x19
+LC_LOAD_WEAK_DYLIB = 0x80000018
+
+
+class HandoverError(Exception):
+    pass
+
+
+def library():
+    with open(os.path.join(os.path.dirname(__file__), "assets", LIBRARY_NAME), "rb") as f:
+        return f.read()
+
+
+def taker(bundle_id):
+    """(Keychain service or None, home folder in the container), or None
+    when the app takes no sign-in. Works with or without the team ID that
+    signing adds to the identifier."""
+    bid = (bundle_id or "").lower()
+
+    def is_(base):
+        return bid == base or bid.startswith(base + ".")
+
+    if is_("com.rileytestut.altstore"):
+        return ("com.rileytestut.AltStore", "")
+    if is_("com.sidestore.sidestore"):
+        return ("com.SideStore.SideStore", "")
+    if is_("com.mirazbakis.catalyst"):
+        return ("com.mirazbakis.Catalyst", "")
+    if is_("com.kdt.livecontainer"):
+        return ("com.SideStore.SideStore", "Documents/SideStore/")
+    if is_("com.mirazbakis.altload"):
+        return (None, "")
+    return None
+
+
+def _u32(data, at):
+    if at + 4 > len(data):
+        raise HandoverError("The app's executable is cut short.")
+    return struct.unpack_from("<I", data, at)[0]
+
+
+def _add_to_slice(data, start, end, path):
+    """Adds LC_LOAD_WEAK_DYLIB `path` to the thin Mach-O in data[start:end].
+    False when it is there already."""
+    if _u32(data, start) != MH_MAGIC_64:
+        raise HandoverError("The app's executable isn't a 64-bit one.")
+    count = _u32(data, start + 16)
+    size = _u32(data, start + 20)
+    cmds_end = start + HEADER + size
+    room = end
+    at = start + HEADER
+    raw = path.encode()
+    for _ in range(count):
+        kind = _u32(data, at)
+        length = _u32(data, at + 4)
+        if length < 8 or at + length > cmds_end or cmds_end > end:
+            raise HandoverError("The app's executable is damaged.")
+        if kind == LC_SEGMENT_64:
+            for i in range(_u32(data, at + 64)):
+                offset = _u32(data, at + 72 + i * 80 + 48)
+                if offset > 0:
+                    room = min(room, start + offset)
+        elif kind == LC_LOAD_WEAK_DYLIB:
+            name = at + _u32(data, at + 8)
+            if bytes(data[name:at + length]).startswith(raw):
+                return False
+        at += length
+    length = (24 + len(raw) + 1 + 7) // 8 * 8
+    if at != cmds_end or cmds_end + length > room or any(data[cmds_end:cmds_end + length]):
+        raise HandoverError("The app's executable has no room for the sign-in library.")
+    command = struct.pack("<6I", LC_LOAD_WEAK_DYLIB, length, 24, 2, 0x10000, 0x10000) + raw
+    command += b"\0" * (length - len(command))
+    data[cmds_end:cmds_end + length] = command
+    struct.pack_into("<I", data, start + 16, count + 1)
+    struct.pack_into("<I", data, start + 20, size + length)
+    return True
+
+
+def add_library(executable, path):
+    """The executable (bytes) with the library added to every 64-bit slice,
+    and whether anything changed."""
+    data = bytearray(executable)
+    if len(data) >= 8 and struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC:
+        count = min(struct.unpack_from(">I", data, 4)[0], 16)
+        added = False
+        for i in range(count):
+            offset, size = struct.unpack_from(">II", data, 8 + i * 20 + 8)
+            if offset + size > len(data):
+                raise HandoverError("The app's executable is cut short.")
+            if _u32(data, offset) == MH_MAGIC_64:
+                added |= _add_to_slice(data, offset, offset + size, path)
+        return bytes(data), added
+    added = _add_to_slice(data, 0, len(data), path)
+    return bytes(data), added
+
+
+def prepare(ipa, main, bundles):
+    """Adds the library to an unpacked app before it is signed. True when
+    this app takes a sign-in (and can be given one after the install)."""
+    found = taker(main.id)
+    if found is None:
+        return False
+    service, home = found
+    if service is None:
+        return True
+    if not home:
+        target, load_path = main, "@executable_path/Frameworks/" + LIBRARY_NAME
+        frameworks = main.dir + "/Frameworks"
+    else:
+        # LiveContainer's built-in SideStore, an app inside its Frameworks folder.
+        frameworks = main.dir + "/Frameworks"
+        target = next((b for b in bundles if (b.id or "").lower() == "com.sidestore.sidestore"
+                       and b.dir.startswith(frameworks + "/")), None)
+        if target is None:
+            return False
+        load_path = "@loader_path/../" + LIBRARY_NAME
+    exe_path = "%s/%s" % (target.dir, target.executable)
+    entry = ipa.files.get(exe_path)
+    if entry is None:
+        raise HandoverError("The app names no executable.")
+    whole = entry.data
+    if entry.streamed is not None:
+        # A thin executable is kept as its first bytes and signed from the
+        # archive: read it whole, as it is about to change.
+        import zipfile
+        with zipfile.ZipFile(ipa.path) as z, z.open(entry.raw) as f:
+            whole = f.read()
+    data, added = add_library(whole, load_path)
+    if added:
+        ipa.put("%s/%s" % (frameworks, LIBRARY_NAME), library(), 0o755)
+        ipa.put(exe_path, data, entry.mode)
+    return True
+
+
+def payload(bundle_id, email, password):
+    found = taker(bundle_id)
+    if found is None:
+        raise HandoverError("This app doesn't take a sign-in.")
+    return "/" + found[1] + FILE, json.dumps({"service": found[0], "email": email, "password": password}).encode()
+
+
+def hand_over(session, bundle_id, email, password):
+    """Leaves the sign-in in the installed app, for it to take when it
+    first opens."""
+    from .device import services
+    path, data = payload(bundle_id, email, password)
+    afc = services.app_container(session, bundle_id, False)
+    try:
+        current = ""
+        for part in [p for p in path.rsplit("/", 1)[0].split("/") if p]:
+            current += "/" + part
+            try:
+                afc.mkdir(current)
+            except services.ServiceError:
+                pass
+        afc.write_file(path, _Bytes(data), len(data))
+    finally:
+        afc.close()
+
+
+class _Bytes:
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, n):
+        piece, self.data = self.data[:n], self.data[n:]
+        return piece

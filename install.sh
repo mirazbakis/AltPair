@@ -1,147 +1,99 @@
 #!/bin/sh
-# Installs altpair, then runs it to install AltLoad onto the iPhone this runs on,
-# signed with your own Apple ID.
-#
-# In a Linux shell on the iPhone (Open Minis, iSH or ViSH), with the AltLoad tunnel on in WireGuard:
-#
-#   wget -qO- https://altload.org/install.sh | sh
-#
-# Arguments after "sh -s --" are passed to altpair, for example:
-#
-#   wget -qO- https://altload.org/install.sh | sh -s -- --repair
-#
-# altpair is downloaded from AltLoad's latest release, checked against its
-# published SHA-256, and kept in ~/.altload/bin. Nothing is installed unless the
-# checksum matches, and nothing is left behind when a step fails.
+# altpair. Copyright (C) 2026 Miraz Bakis
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
 
-set -eu
+PACKAGE_URL=https://github.com/mirazbakis/AltPair/releases/download/v3.0.0-beta.1/altpair.zip
+EXPECTED_SHA256=5f44f3b97dc85f91f6e499c2eb206078d2d0086312c724567440c530b83b3f67
 
-BASE="https://github.com/mirazbakis/AltLoad/releases/latest/download"
-# The same files, for where GitHub's downloads don't answer.
-MIRROR="https://altload.org/altpair"
-
-fail() {
-    printf 'install.sh: %s\n' "$1" >&2
+if [ "$TERM_PROGRAM" != "a-Shell" ]; then
+    printf '%s\n' "altpair runs inside a-Shell or a-Shell mini on your iPhone or iPad."
     exit 1
-}
-
-[ -n "${HOME:-}" ] || fail "HOME is not set."
-
-DIR="$HOME/.altload"
-BIN_DIR="$DIR/bin"
-TARGET="$BIN_DIR/altpair"
-
-case "$(uname -s)" in
-    Linux) ;;
-    *) fail "run this in a Linux shell app on the iPhone (this is $(uname -s))." ;;
-esac
-
-# iSH emulates a 32-bit PC; Open Minis and ViSH run ARM programs.
-case "$(uname -m)" in
-    aarch64 | arm64) BIN_NAME="altpair-aarch64" ;;
-    i?86) BIN_NAME="altpair-i686" ;;
-    *) fail "altpair doesn't run on $(uname -m)." ;;
-esac
-
-# fetch URL FILE: downloads with a connect timeout, an overall limit and retries.
-if command -v curl >/dev/null 2>&1; then
-    fetch() { curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 2 -o "$2" "$1"; }
-elif command -v wget >/dev/null 2>&1; then
-    fetch() { wget -q -T 30 -t 3 -O "$2" "$1"; }
-else
-    fail "needs curl or wget. Install one with: apk add curl"
 fi
 
-command -v sha256sum >/dev/null 2>&1 || fail "needs sha256sum."
+BASE_DIR="$HOME/Documents/.altpair"
+APP_DIR="$BASE_DIR/app"
+ZIP="$BASE_DIR/package.zip"
+BIN_DIR="$HOME/Documents/bin"
+mkdir -p "$BASE_DIR" "$BIN_DIR" || exit 1
 
-umask 077
-mkdir -p "$BIN_DIR" || fail "couldn't create $BIN_DIR."
-chmod 700 "$DIR"
-
-# Leftovers from a run that was cut off.
-rm -rf "$DIR"/install.* 2>/dev/null || true
-
-TMP="$(mktemp -d "$DIR/install.XXXXXX")" || fail "couldn't make a temporary folder (is the storage full?)."
-trap 'rm -rf "$TMP"' EXIT
-trap 'rm -rf "$TMP"; exit 130' INT TERM HUP
-
-# Runs altpair. When this script arrives through a pipe, stdin is the script
-# itself, so give altpair the terminal to read from.
-run_altpair() {
-    if [ -t 0 ]; then
-        exec "$TARGET" "$@"
-    elif (: </dev/tty) 2>/dev/null; then
-        exec "$TARGET" "$@" </dev/tty
-    else
-        fail "no terminal to read from. Run $TARGET yourself."
+downloaded=0
+for url in "$PACKAGE_URL"
+do
+    rm -f "$ZIP"
+    if curl -fLsS "$url" -o "$ZIP" && \
+        printf '%s\n' \
+'import hashlib, os, re, sys, zipfile' \
+'archive, expected = sys.argv[1:]' \
+'if not re.fullmatch(r"[0-9a-f]{64}", expected): raise SystemExit("Invalid pinned SHA-256.")' \
+'h = hashlib.sha256()' \
+'with open(archive, "rb") as f:' \
+' while True:' \
+'  block = f.read(1024 * 1024)' \
+'  if not block: break' \
+'  h.update(block)' \
+'if h.hexdigest() != expected: raise SystemExit("Package SHA-256 did not match.")' \
+'if not zipfile.is_zipfile(archive): raise SystemExit("Download is not a ZIP package.")' \
+'with zipfile.ZipFile(archive) as z:' \
+' names = z.namelist()' \
+' if sum(i.file_size for i in z.infolist()) > 200 * 1024 * 1024: raise SystemExit("Package is too large.")' \
+' for name in names:' \
+'  p = name.replace("\\\\", "/").split("/")' \
+'  if name.startswith("/") or any(x in ("", ".", "..") for x in p[:-1]): raise SystemExit("Unsafe package path.")' \
+'  if p[0] not in ("altpair", "launcher"): raise SystemExit("Unexpected package content.")' \
+' if "altpair/__init__.py" not in names or "altpair/LICENSE" not in names or "altpair/THIRD_PARTY_NOTICES.md" not in names or "launcher" not in names: raise SystemExit("Package is incomplete.")' \
+| python3 - "$ZIP" "$EXPECTED_SHA256"; then
+        downloaded=1
+        break
     fi
-}
+done
 
-# Without the network, an altpair that is already here still works.
-# use_existing MESSAGE [altpair arguments...]
-use_existing() {
-    msg="$1"
-    shift
-    if [ -x "$TARGET" ]; then
-        printf 'install.sh: %s\n' "$msg" >&2
-        echo "Using the altpair already installed."
-        echo
-        run_altpair "$@"
-    fi
-    fail "$msg"
-}
-
-echo "Checking altpair…"
-# The checksum is small, so it also tells "no network" from "no such file".
-if ! fetch "$BASE/$BIN_NAME.sha256" "$TMP/$BIN_NAME.sha256" 2>/dev/null &&
-    { BASE="$MIRROR"; ! fetch "$BASE/$BIN_NAME.sha256" "$TMP/$BIN_NAME.sha256"; }; then
-    if ! fetch "https://github.com" "$TMP/probe" 2>/dev/null; then
-        use_existing "can't reach github.com. Check Wi-Fi, and turn off any other VPN." "$@"
-    fi
-    use_existing "this release has no $BIN_NAME.sha256 yet. Try again later." "$@"
-fi
-# The .sha256 file holds the hash, optionally followed by a file name.
-expected="$(cut -d ' ' -f 1 <"$TMP/$BIN_NAME.sha256" | tr -d '\r\n' | tr 'A-F' 'a-f')"
-case "$expected" in
-    *[!0-9a-f]* | "") fail "the published checksum is not a SHA-256." ;;
-esac
-[ "${#expected}" -eq 64 ] || fail "the published checksum is not a SHA-256."
-
-hash_of() { sha256sum "$1" | cut -d ' ' -f 1; }
-
-# Already the published one? Then there is nothing to download.
-if [ -x "$TARGET" ] && [ "$(hash_of "$TARGET")" = "$expected" ]; then
-    MESSAGE="altpair is up to date"
-else
-    echo "Downloading altpair…"
-    # The compressed copy is a fraction of the size. Older releases don't have it,
-    # and the checksum is of the program itself either way.
-    actual=""
-    if command -v gzip >/dev/null 2>&1 && fetch "$BASE/$BIN_NAME.gz" "$TMP/$BIN_NAME.gz" 2>/dev/null &&
-        gzip -dc "$TMP/$BIN_NAME.gz" >"$TMP/$BIN_NAME" 2>/dev/null; then
-        actual="$(hash_of "$TMP/$BIN_NAME")"
-    fi
-    if [ "$actual" != "$expected" ]; then
-        fetch "$BASE/$BIN_NAME" "$TMP/$BIN_NAME" || use_existing "couldn't download $BIN_NAME. Check your connection and run this again." "$@"
-        [ -s "$TMP/$BIN_NAME" ] || fail "the download of $BIN_NAME was empty. Run this again."
-        actual="$(hash_of "$TMP/$BIN_NAME")"
-    fi
-    [ "$expected" = "$actual" ] || fail "checksum mismatch, so altpair was not installed. Run this again; if it repeats, tell us."
-
-    chmod 755 "$TMP/$BIN_NAME"
-    # Same folder tree, so this replaces the old file in one step.
-    mv -f "$TMP/$BIN_NAME" "$TARGET" || fail "couldn't write $TARGET."
-    MESSAGE="altpair installed in $TARGET"
+if [ "$downloaded" -ne 1 ]; then
+    rm -f "$ZIP"
+    printf '%s\n' "Could not download a package with the pinned SHA-256. Check your connection and try again."
+    exit 1
 fi
 
-if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then
-    ln -sf "$TARGET" /usr/local/bin/altpair
-fi
+printf '%s\n' \
+'import os, shutil, sys, tempfile, zipfile' \
+'archive, app_dir, bin_dir, base = sys.argv[1:]' \
+'stage = tempfile.mkdtemp(prefix=".altpair-stage-", dir=base)' \
+'try:' \
+' with zipfile.ZipFile(archive) as z:' \
+'  for i in z.infolist():' \
+'   p = i.filename.replace("\\\\", "/").split("/")' \
+'   if i.filename.startswith("/") or any(x in ("", ".", "..") for x in p[:-1]) or p[0] not in ("altpair", "launcher"): raise SystemExit("Unsafe package path.")' \
+'  z.extractall(stage)' \
+' source = os.path.join(stage, "altpair")' \
+' if not os.path.isfile(os.path.join(source, "__init__.py")): raise SystemExit("Package has no altpair module.")' \
+' candidate = tempfile.mkdtemp(prefix=".altpair-candidate-", dir=base)' \
+' shutil.copytree(source, os.path.join(candidate, "altpair"))' \
+' for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "launcher"):' \
+'  src = os.path.join(stage, "launcher") if name == "launcher" else os.path.join(source, name)' \
+'  if not os.path.isfile(src): raise SystemExit("Package is missing " + name + ".")' \
+'  shutil.copy2(src, os.path.join(candidate, name))' \
+' backup = app_dir + ".previous"' \
+' if os.path.exists(backup): shutil.rmtree(backup)' \
+' if os.path.exists(app_dir): os.replace(app_dir, backup)' \
+' try: os.replace(candidate, app_dir)' \
+' except OSError:' \
+'  if os.path.exists(backup): os.replace(backup, app_dir)' \
+'  raise' \
+' if os.path.exists(backup): shutil.rmtree(backup)' \
+' os.makedirs(bin_dir, exist_ok=True)' \
+' launcher_tmp = os.path.join(bin_dir, ".altpair-launcher")' \
+' shutil.copy2(os.path.join(app_dir, "launcher"), launcher_tmp)' \
+' os.chmod(launcher_tmp, 0o700)' \
+' os.replace(launcher_tmp, os.path.join(bin_dir, "altpair"))' \
+'finally: shutil.rmtree(stage, ignore_errors=True)' \
+| python3 - "$ZIP" "$APP_DIR" "$BIN_DIR" "$BASE_DIR" || exit 1
 
-rm -rf "$TMP"
-trap - EXIT INT TERM HUP
-
-echo "$MESSAGE"
-echo
-
-run_altpair "$@"
+rm -f "$ZIP"
+PATH="$BIN_DIR:$PATH"
+export PATH
+python3 "$BIN_DIR/altpair" "$@"
