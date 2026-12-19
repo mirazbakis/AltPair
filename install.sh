@@ -8,8 +8,8 @@
 # WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
 
-PACKAGE_URL=https://github.com/mirazbakis/AltPair/releases/download/v3.0.0-beta.1/altpair.zip
-EXPECTED_SHA256=5f44f3b97dc85f91f6e499c2eb206078d2d0086312c724567440c530b83b3f67
+PACKAGE_URL=https://github.com/mirazbakis/AltPair/releases/download/v3.0.0/altpair.zip
+EXPECTED_SHA256=4edce750373b41c35f8b1225cb7017cb00a9c0ff5f03f4bf22627011aae68d67
 
 if [ "$TERM_PROGRAM" != "a-Shell" ]; then
     printf '%s\n' "altpair runs inside a-Shell or a-Shell mini on your iPhone or iPad."

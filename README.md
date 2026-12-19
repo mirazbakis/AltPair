@@ -6,7 +6,7 @@ altpair runs in [a-Shell mini](https://apps.apple.com/app/id1543537943) or [a-Sh
 
 Step-by-step with pictures: **[altload.org/altpair](https://altload.org/altpair/)**
 
-> **3.0 is in beta.** It's the new a-Shell version, rebuilt from scratch, and the install line below gets it. It hasn't been tested on many iPhones yet: if something goes wrong, [open an issue](https://github.com/mirazbakis/AltPair/issues) with what `altpair --doctor` says.
+> **New in 3.0:** altpair is rebuilt from scratch for a-Shell. If something goes wrong, [open an issue](https://github.com/mirazbakis/AltPair/issues) with what `altpair --doctor` says.
 
 ## What it does
 

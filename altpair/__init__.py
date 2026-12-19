@@ -8,4 +8,4 @@
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
 """altpair runs from a-Shell and a-Shell mini."""
 
-__version__ = "3.0.0-beta.1"
+__version__ = "3.0.0"
