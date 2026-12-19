@@ -27,14 +27,18 @@ ID = ctypes.c_void_p
 _lock = threading.Lock()
 _holders = 0
 _done = None
+_thread = None
 
 
 class ObjC:
     """objc_msgSend with the types of each call, in an autorelease pool."""
 
-    def __init__(self):
+    def __init__(self, *frameworks):
         self.lib = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
-        ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+        for path in frameworks or ("/System/Library/Frameworks/AVFoundation.framework/AVFoundation",):
+            ctypes.CDLL(path)
+        self.lib.class_getInstanceMethod.restype = ID
+        self.lib.class_getInstanceMethod.argtypes = [ID, ID]
         self.lib.objc_getClass.restype = ID
         self.lib.objc_getClass.argtypes = [ctypes.c_char_p]
         self.lib.sel_registerName.restype = ID
@@ -53,6 +57,14 @@ class ObjC:
         """[obj selector…] with `args` as (ctype, value) pairs."""
         f = ctypes.CFUNCTYPE(restype, ID, ID, *(t for t, _ in args))(self.send)
         return f(obj, self.lib.sel_registerName(selector.encode()), *(v for _, v in args))
+
+    def has(self, cls, selector, meta=False):
+        """Whether instances of `cls` (its class methods with `meta`) have a method `selector`."""
+        if meta:
+            self.lib.object_getClass.restype = ID
+            self.lib.object_getClass.argtypes = [ID]
+            cls = self.lib.object_getClass(cls)
+        return bool(self.lib.class_getInstanceMethod(cls, self.lib.sel_registerName(selector.encode())))
 
     def new(self, name):
         return self.call(ID, self.call(ID, self.cls(name), "alloc"), "init")
@@ -165,12 +177,15 @@ def _keep(done):
 def hold():
     """Keeps a-Shell running until the function returned is called (once);
     holds overlap."""
-    global _holders, _done
+    global _holders, _done, _thread
     with _lock:
         _holders += 1
         if _holders == 1:
+            if _thread is not None:
+                _thread.join()
             _done = threading.Event()
-            threading.Thread(target=_keep, args=(_done,), daemon=True, name="awake").start()
+            _thread = threading.Thread(target=_keep, args=(_done,), daemon=True, name="awake")
+            _thread.start()
     released = []
 
     def release():

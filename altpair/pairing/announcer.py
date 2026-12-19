@@ -9,7 +9,7 @@
 # Copyright (c) 2026 BariStore contributors
 # Modified by Miraz Bakis, 2026
 """One pairing: announce altpair as a pairable host, wait for the device to
-tap "Pair with AltPair", run pair-setup, save the pairing file.
+tap "Pair with AltLoad", run pair-setup, save the pairing file.
 
 What every rule here is for (each one was a failure on the owner's iPhone
 before it was a rule; PAIRING.md tells the whole story):
@@ -37,6 +37,7 @@ import os
 import random
 import select
 import socket
+import struct
 import threading
 import time
 
@@ -81,7 +82,7 @@ class Announcer:
     """state: starting → announcing → connected → code → paired, or failed /
     stopped. Callbacks: on_state(state, text), on_log(text)."""
 
-    def __init__(self, data_dir, name="AltPair", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
+    def __init__(self, data_dir, name="AltLoad", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
                  on_state=None, on_log=None, net_info=None):
         self.dir = data_dir
         self.name = name
@@ -130,8 +131,17 @@ class Announcer:
             self.error = "no way to announce on this network"
             self._set("failed", self.error)
             return False
+        try:
+            self.listener = listen()
+        except OSError as e:
+            self.log(str(e))
+            for w in self.ways:
+                w.close()
+            self.ways = []
+            self.error = "Pairing could not start: no port is free."
+            self._set("failed", self.error)
+            return False
         self.identity = identity.HostIdentity.generate()
-        self.listener = listen()
         port = self.listener.getsockname()[1]
         label = "altpair-%s.local" % self.identity.identifier.lower().replace("-", "")[:8]
         self.ann = mdns.Announcement(SERVICE, self.identity.identifier, label, [net.ip], port,
@@ -272,12 +282,14 @@ class Announcer:
         try:
             with open(self._live()) as f:
                 r = json.load(f)
-        except (OSError, ValueError):
+            a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
+                                  [tuple(kv) for kv in r["txt"]])
+            a.packet(0)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, struct.error):
+            self._forget()
             return
-        a = mdns.Announcement(r["service"], r["instance"], r["host"], r["addresses"], r["port"],
-                              [tuple(kv) for kv in r["txt"]])
         net = ways.Net(self.info or netinfo.discover())
-        for wid in dict.fromkeys(r.get("ways", []) + list(ways.WAYS)):
+        for wid in dict.fromkeys((r.get("ways") if isinstance(r.get("ways"), list) else []) + list(ways.WAYS)):
             w = ways.Way(net, wid)
             try:
                 w.open()

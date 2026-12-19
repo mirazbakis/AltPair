@@ -160,7 +160,12 @@ class PageState:
             "code": "",
             "message": "Start pairing to connect this device.",
             "attempt": 0,
+            "reason": "",
         }
+        self._vpn = "connected" if self._mock else "checking"
+        self._hidden_at = 0.0
+        self.on_visible = None
+        self.icons = None
         self._tunnel_ports = {51820: "starting", 51842: "starting"}
         settings = disk_state.settings()
         last_tab = settings.get("last_tab", "install")
@@ -215,6 +220,24 @@ class PageState:
         with self._lock:
             if self._job is not None and self._job["done"]:
                 self._job = None
+
+    def job_active(self):
+        with self._lock:
+            return self._job is not None and not self._job["done"]
+
+    def set_vpn(self, status):
+        if status not in ("checking", "connected", "off", "other"):
+            raise ValueError("unknown VPN status")
+        with self._lock:
+            self._vpn = status
+
+    def mark_hidden(self):
+        with self._lock:
+            self._hidden_at = time.time()
+
+    def hidden_at(self):
+        with self._lock:
+            return self._hidden_at
 
     def set_developer_mode(self, on):
         with self._lock:
@@ -296,6 +319,7 @@ class PageState:
             notice = self._notice if self._notice and time.time() - self._notice["at"] < 20 else None
             certificates = self._certificates
             sign_in_apps = self._sign_in_apps
+            vpn = self._vpn
         account = {"signed_in": False, "email": ""}
         try:
             from .apple.gsa import Account
@@ -328,7 +352,7 @@ class PageState:
             pass
         except (InstallError, OSError, ValueError):
             apps_error = True
-        tunnel_ready = any(value == "connected" for value in tunnel.values()) or self._mock
+        tunnel_ready = vpn == "connected" or any(value == "connected" for value in tunnel.values())
         return {
                 "schema": 1,
                 "version": _version(),
@@ -338,6 +362,7 @@ class PageState:
                 "guide_complete": guide_complete,
                 "pairing": pairing,
                 "tunnel": tunnel,
+                "vpn": {"status": vpn},
                 "developer_mode": developer_mode,
                 "account": account,
                 "signin": signin,
@@ -370,8 +395,8 @@ class PageState:
         with self._lock:
             self._tunnel_ports[port] = str(status)[:160]
 
-    def set_pairing(self, status, code="", message="", attempt=0):
-        if status not in {"not-paired", "starting", "waiting", "code", "wrong", "paired", "failed"}:
+    def set_pairing(self, status, code="", message="", attempt=0, reason=""):
+        if status not in {"not-paired", "starting", "waiting", "code", "wrong", "paired", "failed", "cancelled"}:
             raise ValueError("unknown pairing status")
         if code and (len(code) != 6 or not code.isdigit()):
             raise ValueError("invalid pairing code")
@@ -381,6 +406,7 @@ class PageState:
                 "code": code,
                 "message": str(message)[:300],
                 "attempt": max(0, int(attempt)),
+                "reason": str(reason)[:32],
             }
 
 
@@ -452,6 +478,10 @@ def create_server(state=None, port=0, on_action=None):
                 return "license"
             if path == prefix + "/notices":
                 return "notices"
+            if path == prefix + "/visibility":
+                return "visibility"
+            if path == prefix + "/icons":
+                return "icons"
             return None
 
         def do_GET(self):
@@ -467,6 +497,13 @@ def create_server(state=None, port=0, on_action=None):
                     self._send(403, "text/plain; charset=utf-8", "Forbidden")
                     return
                 self._send(200, "application/json; charset=utf-8", json.dumps(state.snapshot()))
+                return
+            if route == "icons":
+                if not self._valid_api_token():
+                    self._send(403, "text/plain; charset=utf-8", "Forbidden")
+                    return
+                found = state.icons.snapshot() if state.icons is not None else {"state": "off", "icons": {}}
+                self._send(200, "application/json; charset=utf-8", json.dumps(found))
                 return
             if route in ("license", "notices"):
                 name = "LICENSE" if route == "license" else "THIRD_PARTY_NOTICES.md"
@@ -491,11 +528,29 @@ def create_server(state=None, port=0, on_action=None):
             if not self._valid_local_request():
                 self._send(403, "text/plain; charset=utf-8", "Forbidden")
                 return
-            if self._route() != "action":
+            route = self._route()
+            if route not in ("action", "visibility"):
                 self._send(404, "text/plain; charset=utf-8", "Not found")
                 return
             if not self._valid_api_token():
                 self._send(403, "text/plain; charset=utf-8", "Forbidden")
+                return
+            if route == "visibility":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length < 1 or length > 256:
+                        raise ValueError
+                    hidden = json.loads(self.rfile.read(length)).get("hidden")
+                    if not isinstance(hidden, bool):
+                        raise ValueError
+                except (ValueError, AttributeError):
+                    self._send(400, "text/plain; charset=utf-8", "Invalid request")
+                    return
+                if hidden:
+                    state.mark_hidden()
+                elif state.on_visible is not None:
+                    state.on_visible()
+                self._send(204, "application/json; charset=utf-8", b"")
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))

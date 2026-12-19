@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 
-from . import __version__, ashell, install, state, tunnel, web
+from . import __version__, ashell, install, settings_icons, state, tunnel, vpn, web
 from .log import line as log
 
 PACKAGE_URLS = (
@@ -130,7 +130,9 @@ def _open_page(mock=False, verbose=False, team_id="", choose_team=False):
     server = None
     stop = threading.Event()
     tunnel_workers = []
+    monitor = None
     try:
+        page_state.icons = settings_icons.SystemIcons(enabled=False if mock else None)
         server, _ = web.start_server(state=page_state, on_action=on_action)
         instance.publish(server.url)
         def tunnel_status(port, status):
@@ -147,6 +149,9 @@ def _open_page(mock=False, verbose=False, team_id="", choose_team=False):
         else:
             if not ashell.show_page(server.url):
                 raise OSError("a-Shell could not open its internal web view.")
+            monitor = vpn.VpnMonitor(page_state.set_vpn, busy=page_state.job_active).start()
+            page_state.on_visible = monitor.poke
+            page_state.icons.start()
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:
@@ -156,6 +161,8 @@ def _open_page(mock=False, verbose=False, team_id="", choose_team=False):
         return 1
     finally:
         stop.set()
+        if monitor is not None:
+            monitor.stop()
         on_action.close()
         if server is not None:
             server.shutdown()

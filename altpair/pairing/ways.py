@@ -20,7 +20,7 @@ addresses, port 5353: mDNSResponder, bound to *:5353, gets it and takes the
 records while it has a question of its own open (Settings' Developer Mode
 page has one).
 
-Every way below made "Pair with AltPair <way>" show in Settings and paired
+Every way below made "Pair with AltLoad <way>" show in Settings and paired
 at full speed (owner's iPhone 14, iOS 27.2.1, a-Shell, Wi-Fi and LocalDevVPN
 on, 2026-11-30). Three more listed but did nothing when tapped: 127.0.0.1,
 ::1 and fe80::1%lo0, the loopback interface's addresses (the records are

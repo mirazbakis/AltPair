@@ -50,7 +50,7 @@ class PageServerTests(unittest.TestCase):
             page = response.read().decode("utf-8")
             self.assertEqual(response.status, 200)
             self.assertIn("altpair", page)
-            self.assertIn("data-tab=\"settings\"", page)
+            self.assertIn("id=\"settings\"", page)
             self.assertIn("X-AltPair-Token", page)
             self.assertIn("default-src 'none'", response.headers["Content-Security-Policy"])
 
@@ -127,10 +127,10 @@ class PageServerTests(unittest.TestCase):
                 "schema", "screen", "tab", "appearance", "guide_complete",
                 "pairing", "tunnel", "developer_mode", "account", "apps",
                 "signin", "apps_error", "job", "ready", "capabilities",
-                "version", "catalog", "last_install", "notice", "certificates", "sign_in_apps",
+                "version", "catalog", "last_install", "notice", "certificates", "sign_in_apps", "vpn",
             },
         )
-        self.assertEqual(set(snapshot["pairing"]), {"status", "code", "message", "attempt"})
+        self.assertEqual(set(snapshot["pairing"]), {"status", "code", "message", "attempt", "reason"})
 
     def test_tunnel_is_not_ready_just_because_responder_ports_listen(self):
         state = PageState()

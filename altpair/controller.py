@@ -15,7 +15,6 @@ from .log import line as log
 from .log import redact
 from .randomness import pairing_code
 
-MAX_PAIRING_ATTEMPTS = 6
 APP_URLS = {
     "open.settings": "App-Prefs:root=General&path=VPN",
     "open.shortcuts": "shortcuts://",
@@ -60,15 +59,9 @@ class PairingController:
         if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export"):
             return self._job_action({"action": action})
         if action == "pair.return":
-            self._release_keep_alive()
             return
-        if action == "open.settings":
-            with self._lock:
-                if self.page_state.snapshot()["pairing"]["status"] != "paired" and self._release_awake is None:
-                    self._release_awake = awake.hold()
-            return ashell.open_url(APP_URLS[action])
         if action in APP_URLS:
-            return ashell.open_url(APP_URLS[action])
+            return ashell.open_url(APP_URLS[action], self.page_state.hidden_at)
         if action == "guide.skip":
             self.page_state.set_guide_complete()
             self.page_state.set_screen("install")
@@ -106,19 +99,12 @@ class PairingController:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            if self._attempts >= MAX_PAIRING_ATTEMPTS:
-                self.page_state.set_pairing(
-                    "failed", message="Six pairing attempts used. Restart altpair to try again."
-                )
-                return
             self._attempts += 1
             attempt = self._attempts
             cancel = threading.Event()
             self._cancel = cancel
-            self.page_state.set_pairing(
-                "starting", message="Starting pairing attempt %d of 6." % attempt,
-                attempt=attempt,
-            )
+            self._hold()
+            self.page_state.set_pairing("starting", message="Starting pairing.", attempt=attempt)
             self._thread = threading.Thread(
                 target=self._run,
                 args=(cancel, attempt),
@@ -142,7 +128,7 @@ class PairingController:
             self.page_state.set_pairing("paired", message="This iPhone is paired.")
         finally:
             if cancel.is_set():
-                self.page_state.set_pairing("not-paired", message="Pairing was cancelled.")
+                self.page_state.set_pairing("cancelled", message="Pairing cancelled.")
             with self._lock:
                 if self._cancel is cancel:
                     self._cancel = None
@@ -152,13 +138,19 @@ class PairingController:
         flow = self.flow
         try:
             flow.run(lambda kind, value: self._on_event(kind, value, attempt), cancelled=cancel)
-            with self._lock:
-                self._attempts = 0
-        except (flow.Failed, OSError, ImportError, ValueError) as error:
+        except flow.Failed as error:
             message = redact(error)
             log("pair: " + message)
-            self.page_state.set_pairing("failed", message=message, attempt=attempt)
+            if error.reason == "cancelled":
+                self.page_state.set_pairing("cancelled", message=message, attempt=attempt)
+            else:
+                self.page_state.set_pairing("failed", message=message, attempt=attempt, reason=error.reason)
+        except (OSError, ImportError, ValueError) as error:
+            message = redact(error)
+            log("pair: " + message)
+            self.page_state.set_pairing("failed", message=message, attempt=attempt, reason="error")
         finally:
+            self._release_keep_alive()
             with self._lock:
                 if self._cancel is cancel:
                     self._cancel = None
@@ -178,11 +170,16 @@ class PairingController:
         elif kind == "wrong":
             self.page_state.set_pairing(
                 "wrong",
-                message="The code was not accepted. A new code is ready; tries left: %d." % value,
+                message="That code was wrong. Tap “Pair with AltLoad” on the iPhone again to get a new code. "
+                        "Tries left: %d." % value,
+                attempt=attempt,
             )
         elif kind == "paired":
             self.page_state.set_pairing("paired", message="Device paired.")
-            self._release_keep_alive()
+
+    def _hold(self):
+        if self._release_awake is None:
+            self._release_awake = awake.hold()
 
     def _release_keep_alive(self):
         with self._lock:

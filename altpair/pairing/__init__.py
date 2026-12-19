@@ -9,6 +9,6 @@
 # Copyright (c) 2026 BariStore contributors
 # Modified by Miraz Bakis, 2026
 """Pairing: this device pairs with itself as the pairable host Settings ›
-Privacy & Security › Developer Mode lists as "Pair with AltPair", through
+Privacy & Security › Developer Mode lists as "Pair with AltLoad", through
 the ways a-Shell lets an announcement reach mDNSResponder. How and why it
 works: docs/pairing.md."""
