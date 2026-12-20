@@ -56,7 +56,8 @@ class PairingController:
             if action.get("action", "").startswith("account."):
                 return self.account.action(action)
             return self._job_action(action)
-        if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export"):
+        if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export",
+                      "update.check"):
             return self._job_action({"action": action})
         if action == "pair.return":
             return
@@ -187,6 +188,21 @@ class PairingController:
         if release is not None:
             release()
 
+    def look_for_update(self, by_hand=False):
+        """On opening, unless it is turned off in Settings, and from Check Now."""
+        if self.mock or not (by_hand or self.page_state.check_updates()):
+            return
+        from . import __main__ as main, install, updates
+        try:
+            found = updates.look(main.INSTALL_SCRIPT_URL)
+        except (install.InstallError, OSError, ValueError):
+            if by_hand:
+                self.page_state.set_notice("Couldn't check for updates. Try again later.", ok=False)
+            return
+        self.page_state.set_update(found)
+        if found or by_hand:
+            self.page_state.set_notice(found or "altpair is up to date.")
+
     def _job_action(self, request):
         from .jobs import JobError
         name = request.get("action")
@@ -215,6 +231,12 @@ class PairingController:
                 return True
             elif name == "setting.sign-in-apps":
                 self.page_state.set_sign_in_apps(request["on"])
+                return True
+            elif name == "setting.check-updates":
+                self.page_state.set_check_updates(request["on"])
+                return True
+            elif name == "update.check":
+                threading.Thread(target=self.look_for_update, args=(True,), daemon=True).start()
                 return True
             elif name == "pairing.export":
                 self.page_state.set_notice(jobs.export_pairing())

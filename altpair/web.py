@@ -45,7 +45,7 @@ ALLOWED_ACTIONS = frozenset({
     "theme.set", "account.sign-in", "account.answer", "account.choose-team",
     "account.sign-out", "app.install", "app.install-url", "apps.refresh", "app.remove",
     "job.answer", "job.cancel", "job.dismiss", "cert.list", "cert.revoke", "cert.export",
-    "pairing.export", "setting.sign-in-apps",
+    "pairing.export", "setting.sign-in-apps", "setting.check-updates", "update.check",
 })
 ACCOUNT_FIELDS = {
     "account.sign-in": {"action", "email", "password"},
@@ -59,6 +59,7 @@ ACCOUNT_FIELDS = {
     "job.answer": {"action", "answer"},
     "cert.revoke": {"action", "serial"},
     "setting.sign-in-apps": {"action", "on"},
+    "setting.check-updates": {"action", "on"},
 }
 TEXT_LIMITS = {"key": 64, "url": 2048, "bundle_id": 256, "answer": 200, "serial": 128}
 MAX_REQUEST = 64 * 1024
@@ -82,7 +83,7 @@ def _valid_action(payload):
     if action in ("app.install", "app.install-url", "apps.refresh", "app.remove", "job.answer", "cert.revoke"):
         return all(isinstance(payload[k], str) and len(payload[k]) <= TEXT_LIMITS[k]
                    for k in payload if k != "action")
-    if action == "setting.sign-in-apps":
+    if action in ("setting.sign-in-apps", "setting.check-updates"):
         return isinstance(payload["on"], bool)
     if action == "account.answer":
         return isinstance(payload["answer"], str) and len(payload["answer"]) <= 64
@@ -181,6 +182,8 @@ class PageState:
         self._notice = None
         self._certificates = None
         self._sign_in_apps = settings.get("sign_in_apps", True) is not False
+        self._check_updates = settings.get("check_updates", True) is not False
+        self._update = ""
         self._signin = {
             "status": "signed-in" if disk_state.read_bytes("account.plist") else "signed-out",
             "email": "",
@@ -278,6 +281,19 @@ class PageState:
         with self._lock:
             return self._sign_in_apps
 
+    def set_check_updates(self, on):
+        with self._lock:
+            self._check_updates = bool(on)
+        disk_state.update_settings({"check_updates": bool(on)})
+
+    def check_updates(self):
+        with self._lock:
+            return self._check_updates
+
+    def set_update(self, text):
+        with self._lock:
+            self._update = str(text)[:300]
+
     def set_theme(self, theme):
         if theme not in THEMES:
             raise ValueError("unknown appearance")
@@ -319,6 +335,7 @@ class PageState:
             notice = self._notice if self._notice and time.time() - self._notice["at"] < 20 else None
             certificates = self._certificates
             sign_in_apps = self._sign_in_apps
+            check_updates, update = self._check_updates, self._update
             vpn = self._vpn
         account = {"signed_in": False, "email": ""}
         try:
@@ -374,6 +391,8 @@ class PageState:
                 "notice": notice,
                 "certificates": certificates,
                 "sign_in_apps": sign_in_apps,
+                "check_updates": check_updates,
+                "update": update,
                 "ready": {
                     "tunnel": tunnel_ready,
                     "pairing": pairing["status"] == "paired",

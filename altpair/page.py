@@ -200,6 +200,11 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     </div>
     <p class="foot">AltStore and SideStore get your Apple ID after they are installed.</p>
     <div class="group">
+      <div class="row"><span class="grow name">Check for updates automatically</span><button class="switch" role="switch" id="toggle-updates" aria-checked="true" aria-label="Check for updates automatically"></button></div>
+      <button class="row link" data-action="update.check">Check Now</button>
+    </div>
+    <p class="foot" id="update-note"></p>
+    <div class="group">
       <button class="row ic" data-go="about"><span class="ico" data-ic="iphone-on-iphone"></span><span class="grow name">About</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
   </div>
@@ -498,6 +503,8 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     setText("set-dev", dev === true ? "On" : dev === false ? "Off" : "");
     setText("set-apps", (s.apps || []).length ? String(s.apps.length) : "");
     $("toggle-signin").setAttribute("aria-checked", s.sign_in_apps ? "true" : "false");
+    $("toggle-updates").setAttribute("aria-checked", s.check_updates ? "true" : "false");
+    setText("update-note", s.update || "altpair looks for new versions, and for new fixes to this one, when it opens.");
     setText("version", s.version || "");
     const app = appByKey(choice) || appByKey("altload") || {name:"AltLoad", about:"", key:"altload"};
     const missing = [];
@@ -718,6 +725,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       if (el.id === "as-refresh") { back(); await post({action:"apps.refresh", bundle_id: sheetApp.bundle_id}); return; }
       if (el.id === "as-remove") { if (!confirm("Remove " + sheetApp.name + " from this iPhone? Its data goes too.")) return; back(); await post({action:"app.remove", bundle_id: sheetApp.bundle_id}); return; }
       if (el.dataset.revoke) { if (!confirm("Revoke this certificate? Apps signed with it stop opening until they are installed again.")) return; await post({action:"cert.revoke", serial: el.dataset.revoke}); return; }
+      if (el.id === "toggle-updates") { await post({action:"setting.check-updates", on: !state.check_updates}); return; }
       if (el.id === "toggle-signin") { await post({action:"setting.sign-in-apps", on: !state.sign_in_apps}); return; }
       if (el.dataset.jobAnswer) { await post({action:"job.answer", answer: el.dataset.jobAnswer}); return; }
       if (el.id === "job-cancel") { if (confirm("Stop this?")) await post({action:"job.cancel"}); return; }

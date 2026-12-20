@@ -152,6 +152,7 @@ def _open_page(mock=False, verbose=False, team_id="", choose_team=False):
             monitor = vpn.VpnMonitor(page_state.set_vpn, busy=page_state.job_active).start()
             page_state.on_visible = monitor.poke
             page_state.icons.start()
+            threading.Thread(target=on_action.look_for_update, daemon=True).start()
         while True:
             time.sleep(3600)
     except KeyboardInterrupt:

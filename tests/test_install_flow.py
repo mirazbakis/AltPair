@@ -19,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from altpair import catalog, handover  # noqa: E402
+from altpair import catalog, handover, updates  # noqa: E402
 
 
 def executable(text_offset=0x4000, commands=()):
@@ -69,10 +69,38 @@ class Handover(unittest.TestCase):
         self.assertEqual(data.count(b"@rpath/x.dylib"), 2)
 
     def test_the_payload_goes_where_the_app_looks(self):
-        path, data = handover.payload("com.kdt.livecontainer.T", "a@example.invalid", "pw")
+        given = {"service": "com.SideStore.SideStore", "email": "a@example.invalid"}
+        path, data = handover.payload("com.kdt.livecontainer.T", given)
         self.assertEqual(path, "/Documents/SideStore/Library/altload-signin.json")
-        self.assertEqual(json.loads(data)["service"], "com.SideStore.SideStore")
-        self.assertEqual(handover.payload("com.SideStore.SideStore.T", "a", "b")[0], "/Library/altload-signin.json")
+        self.assertEqual(json.loads(data), given)
+        self.assertEqual(handover.payload("com.SideStore.SideStore.T", given)[0], "/Library/altload-signin.json")
+
+    def gathered(self, bundle_id, password="pw"):
+        from types import SimpleNamespace as Some
+        gs = Some(anisette=Some(keychain_id=b"k" * 16, adi_pb=b"pb", via="https://ani3.stikstore.app"))
+        account = Some(email="a@example.invalid", xcode_token="token", adsid="000", first_name="A", last_name="B")
+        team = Some(id="TEAM123456", name="A B", kind="Individual", free=True)
+        return handover.gather(bundle_id, gs, account, team, None, password, {"personId": "P1"})
+
+    def test_sidestore_gets_the_whole_sign_in(self):
+        given = self.gathered("com.SideStore.SideStore.T", password="")
+        self.assertEqual((given["token"], given["adsid"], given["password"]), ("token", "000", None))
+        self.assertEqual((given["team"]["type"], given["person"]["id"]), (1, "P1"))
+        self.assertEqual(given["settings"]["menuAnisetteURL"], handover.SIDESTORE_FALLBACK)
+
+    def test_altstore_gets_no_token(self):
+        given = self.gathered("com.rileytestut.AltStore.T")
+        self.assertNotIn("token", given)
+        self.assertEqual(given["password"], "pw")
+        self.assertEqual(given["team"]["id"], "TEAM123456")
+
+    def test_updates_are_told_apart(self):
+        url = "https://github.com/mirazbakis/AltPair/releases/download/v%s/altpair.zip"
+        self.assertIn("3.10.0 is available", updates.message(url % "3.10.0", "b", "a", "3.9.0"))
+        self.assertIn("updated since your last install", updates.message(url % "3.1.0", "b", "a", "3.1.0"))
+        self.assertEqual(updates.message(url % "3.1.0", "a", "a", "3.1.0"), "")
+        self.assertEqual(updates.message(url % "3.1.0", "b", "", "3.1.0"), "")
+        self.assertEqual(updates.message(url % "3.0.0", "b", "a", "3.1.0"), "")
 
     def test_the_library_ships_with_altpair(self):
         self.assertEqual(handover.library()[:4], struct.pack("<I", handover.MH_MAGIC_64))

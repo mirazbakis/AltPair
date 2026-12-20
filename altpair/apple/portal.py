@@ -184,7 +184,7 @@ class Portal:
         return h
 
     def call(self, endpoint, team=None, body=None):
-        platform = "" if endpoint == "listTeams" else "ios/"
+        platform = "" if endpoint in ("listTeams", "viewDeveloper") else "ios/"
         url = "https://developerservices2.apple.com/services/QH65B2/%s%s.action?clientId=XABBG36SBA" % (
             platform, endpoint)
         body = dict(body or {})
@@ -232,6 +232,11 @@ class Portal:
     def teams(self):
         r = self.call("listTeams")
         return [Team(_s(t, "teamId"), _s(t, "name"), _s(t, "type"), is_free(t)) for t in _list(r, "teams")]
+
+    def person(self):
+        """Who the Apple ID belongs to: personId, firstName, lastName."""
+        found = self.call("viewDeveloper").get("developer")
+        return found if isinstance(found, dict) else {}
 
     def ensure_device(self, team, udid, name):
         """Registers the device unless the team already has it."""

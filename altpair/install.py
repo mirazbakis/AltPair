@@ -210,6 +210,8 @@ def install_update(urls, published_script_url, archive_path, app_root, timeout=3
         with tempfile.TemporaryDirectory(prefix=".altpair-extract-", dir=app_root) as extracted:
             extract_verified(archive_path, extracted)
             install_extracted(extracted, app_root)
+        with open(os.path.join(os.path.dirname(app_root), "installed.sha256"), "w", encoding="ascii") as noted:
+            noted.write(expected)
     finally:
         try:
             os.remove(archive_path)

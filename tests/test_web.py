@@ -128,6 +128,7 @@ class PageServerTests(unittest.TestCase):
                 "pairing", "tunnel", "developer_mode", "account", "apps",
                 "signin", "apps_error", "job", "ready", "capabilities",
                 "version", "catalog", "last_install", "notice", "certificates", "sign_in_apps", "vpn",
+                "check_updates", "update",
             },
         )
         self.assertEqual(set(snapshot["pairing"]), {"status", "code", "message", "attempt", "reason"})
@@ -165,6 +166,7 @@ class PageServerTests(unittest.TestCase):
                 "job.answer": {"action": action, "answer": "Cancel"},
                 "cert.revoke": {"action": action, "serial": "ABC"},
                 "setting.sign-in-apps": {"action": action, "on": False},
+                "setting.check-updates": {"action": action, "on": False},
             }.get(action, {"action": action})
             request = Request(
                 server.url + "action",

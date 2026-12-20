@@ -10,8 +10,14 @@
 install them. A small library (assets/AltLoadSignIn.dylib, source in
 assets/src) is added to the app before signing; after the install the
 sign-in is left in the app's Library folder, and the library moves it into
-the app's own Keychain the first time the app opens, then deletes the file."""
+the app's own Keychain and database the first time the app opens, then
+deletes the file.
 
+An Apple ID and password alone are not a sign-in to these apps: SideStore also
+wants Apple's token, the anisette identity it was made for, the certificate,
+and an active team. All of it comes from the sign-in that signed the app."""
+
+import base64
 import json
 import os
 import struct
@@ -24,6 +30,22 @@ FAT_MAGIC = 0xCAFEBABE
 HEADER = 32
 LC_SEGMENT_64 = 0x19
 LC_LOAD_WEAK_DYLIB = 0x80000018
+
+
+# Servers on SideStore's own list, which are the only ones it keeps using.
+SIDESTORE_SERVERS = frozenset("https://" + host for host in (
+    "ani.sidestore.io", "ani.sidestore.app", "ani.sidestore.zip", "ani.846969.xyz", "new.ani.sidestore.io",
+    "mac-ani.jkcoxson.com", "ani.jkcoxson.com", "win.ani.sidestore.io", "ani.npeg.us", "anisette.wedotstud.io",
+    "ani.xu30.top", "ani.owoellen.rocks", "ani.idevicehacked.com", "ani.neoarz.com", "ani3server.fly.dev",
+    "ani.jaydenha.uk", "anisette.crystall1ne.dev", "omni.ethxn.xyz", "ani.sjwon0368.dpdns.org",
+    "ani.uwucloud.fun", "anisette.lillq.me"))
+# For a server SideStore doesn't list: an identity gives the same machine on
+# every server with the same Apple library (anisette.py).
+SIDESTORE_FALLBACK = "https://mac-ani.jkcoxson.com"
+CLIENT_INFO = "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+USER_AGENT = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+# In the executable of SideStore builds that sign in with Apple's token alone.
+TOKEN_MARK = b"appleIDXcodeToken"
 
 
 class HandoverError(Exception):
@@ -119,8 +141,9 @@ def add_library(executable, path):
 
 
 def prepare(ipa, main, bundles):
-    """Adds the library to an unpacked app before it is signed. True when
-    this app takes a sign-in (and can be given one after the install)."""
+    """Adds the library to an unpacked app before it is signed. False when
+    this app takes no sign-in, "token" when Apple's token is enough for it,
+    and True when it also needs the password."""
     found = taker(main.id)
     if found is None:
         return False
@@ -153,21 +176,70 @@ def prepare(ipa, main, bundles):
     if added:
         ipa.put("%s/%s" % (frameworks, LIBRARY_NAME), library(), 0o755)
         ipa.put(exe_path, data, entry.mode)
-    return True
+    return "token" if TOKEN_MARK in whole else True
 
 
-def payload(bundle_id, email, password):
+def sidestore_settings(server):
+    """SideStore's settings: this iPhone is registered, and what it signs in
+    with is set to what altpair signed in with. It must not move to another server by itself: one on another Apple library
+    makes a new identity, which ends the sign-in."""
+    server = (server or "").strip().rstrip("/")
+    return {
+        "isDeviceRegistered": True,
+        "menuAnisetteURL": server if server in SIDESTORE_SERVERS else SIDESTORE_FALLBACK,
+        "useOnDeviceAnisette": False,
+        "disableAnisetteRotation": True,
+        "customAnisetteClientInfo": CLIENT_INFO,
+        "customAnisetteUserAgent": USER_AGENT,
+    }
+
+
+def team_type(team):
+    """ALTTeamType's numbers."""
+    if team.free:
+        return 1
+    return {"Individual": 2, "Company/Organization": 3, "In-House": 3}.get(team.kind, 0)
+
+
+def gather(bundle_id, gs, account, team, cert, password, person):
+    """Everything the app needs to be signed in, from the session that signed
+    it. `person` is what Apple's viewDeveloper says, {} when it didn't."""
+    from .sign import p12
     found = taker(bundle_id)
     if found is None:
         raise HandoverError("This app doesn't take a sign-in.")
-    return "/" + found[1] + FILE, json.dumps({"service": found[0], "email": email, "password": password}).encode()
+    given = {"service": found[0], "email": account.email, "password": password or None}
+    if found[0] is None:
+        return given
+    text = lambda key, other="": person.get(key) if isinstance(person.get(key), str) and person.get(key) else other
+    given["person"] = {"id": text("personId", team.id), "firstName": text("firstName", account.first_name),
+                       "lastName": text("lastName", account.last_name)}
+    given["team"] = {"id": team.id, "name": team.name, "type": team_type(team)}
+    if cert is not None and cert.machine_id:
+        given["certificate"] = base64.b64encode(p12.pkcs12(cert.der, cert.key, cert.machine_id, "altpair")).decode()
+        given["certificatePassword"] = cert.machine_id
+    # AltStore asks its AltServer for anisette data and has no use for a token.
+    identity = gs.anisette
+    if found[0] != "com.rileytestut.AltStore" and account.xcode_token and account.adsid and identity.adi_pb:
+        given.update(token=account.xcode_token, adsid=account.adsid,
+                     identifier=base64.b64encode(identity.keychain_id).decode(),
+                     adiPb=base64.b64encode(identity.adi_pb).decode(),
+                     settings=sidestore_settings(identity.via))
+    return given
 
 
-def hand_over(session, bundle_id, email, password):
+def payload(bundle_id, given):
+    found = taker(bundle_id)
+    if found is None:
+        raise HandoverError("This app doesn't take a sign-in.")
+    return "/" + found[1] + FILE, json.dumps(given).encode()
+
+
+def hand_over(session, bundle_id, given):
     """Leaves the sign-in in the installed app, for it to take when it
     first opens."""
     from .device import services
-    path, data = payload(bundle_id, email, password)
+    path, data = payload(bundle_id, given)
     afc = services.app_container(session, bundle_id, False)
     try:
         current = ""

@@ -8,8 +8,8 @@
 # WITHOUT ANY WARRANTY; without even the implied warranty of
 # MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See LICENSE.
 
-PACKAGE_URL=https://github.com/mirazbakis/AltPair/releases/download/v3.1.0/altpair.zip
-EXPECTED_SHA256=859600d7316cd81fc4fd2cf55933a354cac69ce151df2346aa906d84d5316fa3
+PACKAGE_URL=https://github.com/mirazbakis/AltPair/releases/download/v3.1.0/altpair-2.zip
+EXPECTED_SHA256=0886749e80928b3469206e4ce9fdf681ac7e98888095e26c555fb5c72065743b
 
 if [ "$TERM_PROGRAM" != "a-Shell" ]; then
     printf '%s\n' "altpair runs inside a-Shell or a-Shell mini on your iPhone or iPad."
@@ -94,6 +94,7 @@ printf '%s\n' \
 | python3 - "$ZIP" "$APP_DIR" "$BIN_DIR" "$BASE_DIR" || exit 1
 
 rm -f "$ZIP"
+printf '%s' "$EXPECTED_SHA256" > "$BASE_DIR/installed.sha256"
 PATH="$BIN_DIR:$PATH"
 export PATH
 python3 "$BIN_DIR/altpair" "$@"

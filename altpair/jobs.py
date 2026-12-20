@@ -323,6 +323,18 @@ class Jobs:
             word = "Sending" if stage == "Sending" else "Installing"
             self.progress("%s %d%%" % (word, pct), pct, "install")
 
+        gives = sign_in and prepared.takes_sign_in and handover.taker(prepared.main_id)[0] is not None
+        person = {}
+        if gives:
+            try:
+                person = portal_mod.Portal(job.apple[0], job.apple[1]).person()
+            except Exception as e:
+                log("install: Apple didn't say who the Apple ID belongs to: %s" % e)
+
+        def given(password):
+            return handover.gather(prepared.main_id, job.apple[0], job.apple[1], job.team,
+                                   job.shared[0].cert if job.shared[0] else None, password, person)
+
         self.step("Sending to this iPhone", "install")
         ops.install_signed(job.session, prepared.path, entry, status)
         notes = []
@@ -334,15 +346,16 @@ class Jobs:
                 notes.append("It has this iPhone's pairing file.")
             except Exception as e:
                 log("install: pairing file not placed: %s" % e)
-        if sign_in and prepared.takes_sign_in and handover.taker(prepared.main_id)[0] is not None:
+        if gives:
             password = self.signin.password()
-            if password:
+            if password or prepared.takes_sign_in == "token":
                 self.step("Signing %s in with your Apple ID" % entry.name, "handover")
                 try:
-                    handover.hand_over(job.session, prepared.main_id, job.apple[1].email, password)
-                    notes.append("It signs in with your Apple ID when you open it.")
+                    handover.hand_over(job.session, prepared.main_id, given(password))
+                    notes.append("It is signed in with your Apple ID when you open it.")
                 except Exception as e:
                     log("install: sign-in not handed over: %s" % e)
+                    notes.append("Your Apple ID couldn't be given to it, so sign in there yourself.")
                 finally:
                     password = ""
             else:
