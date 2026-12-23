@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -534,6 +535,45 @@ class AnisetteFallback(unittest.TestCase):
         with self.assertRaises(gsa.Other) as e:
             gsa.login("someone@example.com", "password", lambda p: None, lambda s: None, gsa.http_client())
         self.assertIn("connection refused", str(e.exception))
+
+
+class NewIdentities(unittest.TestCase):
+    """-29004: Apple refuses an identity for good, so sign-in makes another."""
+
+    def run_login(self, refusals):
+        class Identity:
+            forgotten = 0
+
+            def forget(self):
+                self.forgotten += 1
+
+        class Session:
+            anisette = Identity()
+            anisette_lock = threading.Lock()
+
+        tried = []
+
+        def login_on(gs, email, password, ask):
+            tried.append(gs.anisette.forgotten)
+            if len(tried) <= refusals:
+                gsa.check({"Status": {"ec": -29004, "em": "possible environment mismatch"}})
+            return "account"
+
+        with unittest.mock.patch.object(gsa, "login_on", login_on):
+            try:
+                result = gsa.login_with_new_identities(Session(), "a@example.com", "password", None, "host")
+            except gsa.IdentityRefused as e:
+                result = e
+        return result, tried
+
+    def test_a_refused_identity_is_replaced(self):
+        self.assertEqual(self.run_login(0), ("account", [0]))
+        self.assertEqual(self.run_login(3), ("account", [0, 1, 2, 3]))
+
+    def test_it_gives_up_after_a_few(self):
+        result, tried = self.run_login(100)
+        self.assertIsInstance(result, gsa.IdentityMismatch)
+        self.assertEqual(len(tried), gsa.NEW_IDENTITIES + 1)
 
 
 if __name__ == "__main__":

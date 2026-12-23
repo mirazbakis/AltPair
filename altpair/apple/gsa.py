@@ -54,10 +54,20 @@ class WrongPassword(LoginError):
 
 
 class IdentityRefused(LoginError):
-    """Apple refused this anisette identity (-80045/-80046/-23782/-22410)."""
+    """Apple refused this anisette identity (-80045/-80046/-23782/-22410/-29004)."""
 
     def __str__(self):
         return "Apple refused the sign-in identity (%s)" % self.args[0]
+
+
+class IdentityMismatch(IdentityRefused):
+    """-29004, "environment mismatch": Apple refuses many new identities this
+    way, from every server and as every Mac, and keeps refusing the same ones.
+    It does so before the password is checked, so another one can be tried."""
+
+
+# New identities one server and claim may make after -29004.
+NEW_IDENTITIES = 6
 
 
 class ServiceRefused(LoginError):
@@ -109,6 +119,8 @@ def check(response):
     log("gsa: Apple answered %s" % what)
     if code in (-20101, -20970, -22406):
         raise WrongPassword(what)
+    if code == -29004:
+        raise IdentityMismatch(what)
     if code in (-80045, -80046, -23782, -22410):   # -22410: an identity provisioned under another client info
         raise IdentityRefused(what)
     if code == -20209:
@@ -676,6 +688,19 @@ def login_on(gs, email, password, ask):
     return account
 
 
+def login_with_new_identities(gs, email, password, ask, host):
+    """login_on, with another identity each time Apple answers -29004."""
+    for left in range(NEW_IDENTITIES, -1, -1):
+        try:
+            return login_on(gs, email, password, ask)
+        except IdentityMismatch as e:
+            if not left:
+                raise
+            log("gsa: %s: %s; making a new identity" % (host, e.args[0]))
+            with gs.anisette_lock:
+                gs.anisette.forget()
+
+
 def _save_route(server, claim, adv):
     """The server, the claim and what the server advertised: the saved
     session needs no answer from that server to go on through another."""
@@ -727,6 +752,8 @@ def login(email, password, ask, status, store_client):
       client or identity before looking at the password; the next claim or
       server is tried. A claim refused with 503 on two servers is skipped
       after that.
+    * -29004: the identity is replaced and the same claim tried again, up to
+      NEW_IDENTITIES times.
     * No code (NoCode): the other claim is tried; that claim is not tried
       again on other servers (Apple decides it by the client).
     * -20101/-20970/-22406 (credentials) stop at once: more attempts with the
@@ -771,7 +798,7 @@ def login(email, password, ask, status, store_client):
             status("Signing in to Apple" if attempts == 1 else "Signing in to Apple (attempt %d)" % attempts)
             log("gsa: trying %s as %s (%s)" % (host, claim, gs.info["client_info"]))
             try:
-                account = login_on(gs, email, password, ask)
+                account = login_with_new_identities(gs, email, password, ask, host)
                 _save_route(server, claim, adv)
                 return gs, account
             except ServiceRefused as e:
@@ -837,6 +864,11 @@ def probe(server, claim):
         return "signed in?"
     except WrongPassword as e:
         return "Apple accepts it" if e.args[0].startswith("-20970") else "%s(%s)" % (type(e).__name__, e.args[0])
+    except IdentityMismatch as e:
+        # About the identity made just now, not the claim: sign-in makes another.
+        with gs.anisette_lock:
+            gs.anisette.forget()
+        return "Apple refused this identity (%s); sign-in makes a new one" % e.args[0]
     except ServiceRefused as e:
         return "Apple refuses it (%s)" % e.args[0]
     except LoginError as e:
