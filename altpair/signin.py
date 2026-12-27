@@ -189,6 +189,16 @@ class SignInController:
                 "error", email=email, message="Apple is busy. Try again in 10 minutes.",
                 retry_after=int(self._cooldown_until),
             )
+        except gsa.UnknownAccount:
+            self.page_state.set_signin(
+                "error", email=email, message="Apple doesn't know this Apple ID. Check the address for a typo. "
+                "Your password wasn't checked."
+            )
+        except gsa.IdentitiesRefused:
+            self.page_state.set_signin(
+                "error", email=email, message="Apple refused the sign-in data (-29004). This isn't about your "
+                "password. Try again."
+            )
         except gsa.WrongPassword:
             self.page_state.set_signin("error", email=email, message="That Apple ID or password was not accepted.")
         except gsa.NoCode:

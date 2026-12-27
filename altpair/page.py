@@ -47,7 +47,9 @@ _TEMPLATE = r"""<!doctype html>
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);overflow:hidden;
 font:400 17px/1.29 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
 button,input{font:inherit;color:inherit;margin:0}
-button{cursor:pointer;border:0;background:none;padding:0;text-align:left}
+button{cursor:pointer;border:0;background:none;padding:0;text-align:start}
+.lang{font:inherit;color:var(--accent);background:transparent;border:0;min-height:44px;max-width:46vw;padding:0 4px;-webkit-appearance:none;appearance:none}
+[dir=rtl] .chev,[dir=rtl] .back svg{transform:scaleX(-1)}
 a{color:inherit;text-decoration:none}
 .screen{position:fixed;inset:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:var(--bg);
 transform:translateX(100%);visibility:hidden;transition:transform .36s cubic-bezier(.32,.72,0,1),visibility 0s .36s}
@@ -167,7 +169,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
 <section class="screen" id="welcome"><div class="welcome"><div><img id="welcome-logo" alt="AltLoad"><h1>AltLoad</h1><p>altpair, for a-Shell</p><p>Created by Miraz Bakis</p></div></div></section>
 
 <section class="screen" id="guide" data-title="Guide">
-  <div class="nav"><span></span><span class="navtitle"></span><button class="back" data-action="guide.skip" style="justify-self:end;margin:0;padding:0 0 0 8px">Skip</button></div>
+  <div class="nav"><select class="lang" data-lang aria-label="Language"></select><span class="navtitle"></span><button class="back" data-action="guide.skip" style="justify-self:end;margin:0;padding:0 0 0 8px">Skip</button></div>
   <div class="col">
     <div class="slide"><svg id="guide-icon"><use href="#i-wifi"/></svg></div>
     <h1 class="large" id="guide-title" style="font-size:28px;line-height:34px"></h1>
@@ -204,6 +206,9 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <button class="row link" data-action="update.check">Check Now</button>
     </div>
     <p class="foot" id="update-note"></p>
+    <div class="group">
+      <div class="row"><span class="grow name">Language</span><select class="lang" data-lang aria-label="Language"></select></div>
+    </div>
     <div class="group">
       <button class="row ic" data-go="about"><span class="ico" data-ic="iphone-on-iphone"></span><span class="grow name">About</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
@@ -249,7 +254,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <div class="group" id="apps-none"><div class="row tall"><div class="grow"><span class="name wrap">No apps yet</span><span class="sub wrap">Apps you install with altpair show here, with the days they have left.</span></div></div>
       <button class="row center link" data-go="install">Install an App</button></div>
     <div id="apps-refresh"><div class="group"><button class="row center link" id="refresh-all">Refresh All</button></div></div>
-    <p class="foot">Free Apple IDs: apps last 7 days. Refresh every few days, or add <b>altpair --refresh</b> to a Shortcut with a-Shell's Execute Command.</p>
+    <p class="foot">Free Apple IDs: apps last 7 days. Refresh every few days, or run altpair --refresh from a Shortcut with a-Shell's Execute Command.</p>
   </div>
 </section>
 
@@ -397,15 +402,68 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   let guideIndex = 0, openSheet = null, lastJobDone = null, sheetApp = null, lastNotice = 0;
   let sysIcons = {}, iconTries = 0;
   const sigs = {};
-  const setHTML = (id, html) => { if (sigs[id] !== html) { sigs[id] = html; $(id).innerHTML = html; } };
-  const setText = (id, text) => { const e = $(id); if (e.textContent !== text) e.textContent = text; };
+  // The texts are written in English and looked up here, whole or as a pattern with {0}.
+  let words = null, patterns = [], language = "en";
+  function tr(text) {
+    if (!words || !text) return text;
+    const key = String(text).trim();
+    if (words[key]) return words[key];
+    for (const [shape, to] of patterns) {
+      const m = shape.exec(key);
+      if (m) return to.replace(/\{(\d)\}/g, (_, n) => tr(m[+n + 1]));
+    }
+    const parts = key.split(/(?<=[.!?]) (?=[A-Z])/);
+    return parts.length > 1 ? parts.map(tr).join(" ") : text;
+  }
+  function trAll(root) {
+    if (!words) return;
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n; (n = walk.nextNode());) {
+      if (n.parentElement.closest("script, style, [data-keep]")) continue;
+      const to = tr(n.data); if (to !== n.data) n.data = to;
+    }
+    root.querySelectorAll("[placeholder], [aria-label], [data-title]").forEach(e => {
+      for (const a of ["placeholder", "aria-label", "data-title"]) if (e.hasAttribute(a)) e.setAttribute(a, tr(e.getAttribute(a)));
+    });
+  }
+  function offerLanguages(codes) {
+    const named = ["en", ...codes].map(c => {
+      let name = c;
+      try { name = new Intl.DisplayNames([c], {type:"language"}).of(c) || c; } catch (_) {}
+      return [c, name.charAt(0).toUpperCase() + name.slice(1)];
+    }).sort((a, b) => a[1].localeCompare(b[1]));
+    document.querySelectorAll("[data-lang]").forEach(e => {
+      e.innerHTML = named.map(([c, n]) => '<option data-keep value="' + esc(c) + '">' + esc(n) + "</option>").join("");
+      e.value = language;
+      e.onchange = () => { localStorage.setItem("altpair.language", e.value); location.reload(); };
+    });
+  }
+  async function loadWords() {
+    try {
+      const r = await fetch(base + "/words/" + (localStorage.getItem("altpair.language") || (navigator.languages || [navigator.language]).slice(0, 4).join(",")), {headers:headers(), cache:"no-store"});
+      const found = await r.json();
+      if (!r.ok) return;
+      language = found.language;
+      offerLanguages(found.all || []);
+      if (!found.words) return;
+      words = found.words;
+      patterns = Object.keys(words).filter(k => k.includes("{0}")).sort((a, b) => b.length - a.length)
+        .map(k => [new RegExp("^" + k.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{\d\}/g, "([^]*?)") + "$"), words[k]]);
+      document.documentElement.lang = language;
+      if (/^(ar|ckb|dv|fa|he|ps|ur)$/.test(language)) document.documentElement.dir = "rtl";
+      trAll(document.body);
+    } catch (_) {}
+  }
+  const list = items => { try { return new Intl.ListFormat(language, {type:"conjunction"}).format(items); } catch (_) { return items.join(", "); } };
+  const setHTML = (id, html) => { if (sigs[id] !== html) { sigs[id] = html; $(id).innerHTML = html; trAll($(id)); } };
+  const setText = (id, text) => { const e = $(id); text = tr(text); if (e.textContent !== text) e.textContent = text; };
 
   function headers(extra) { return Object.assign({"X-AltPair-Token": token}, extra || {}); }
   async function post(data) {
     const r = await fetch(base + "/action", {method:"POST", headers:headers({"Content-Type":"application/json"}), body:JSON.stringify(data), cache:"no-store"});
     if (!r.ok) throw new Error("altpair couldn't do that.");
   }
-  function toast(text) { const t = $("toast"); t.textContent = text; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 4500); }
+  function toast(text) { const t = $("toast"); t.textContent = tr(text); t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 4500); }
 
   const GLYPHS = {
     "account": ["gray", '<circle cx="15" cy="11.5" r="4.6" fill="#fff"/><path d="M6.2 24.5c.9-5 4.3-7.2 8.8-7.2s7.9 2.2 8.8 7.2z" fill="#fff"/>'],
@@ -474,14 +532,15 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   function drawGuide() {
     const g = guide[guideIndex];
     $("guide-icon").innerHTML = '<use href="#' + g.icon + '"/>';
-    setText("guide-title", g.title); setText("guide-copy", g.copy); $("guide-extra").innerHTML = g.extra;
+    setText("guide-title", g.title); setText("guide-copy", g.copy); $("guide-extra").innerHTML = g.extra; trAll($("guide-extra"));
     [...$("guide-dots").children].forEach((d, i) => d.classList.toggle("on", i === guideIndex));
     setText("guide-next", guideIndex === 2 ? "Get Started" : "Continue");
   }
 
   const STAGES = [["download","Download"],["sign","Sign"],["install","Install"],["handover","Finish"]];
   const appByKey = k => (state && state.catalog || []).find(a => a.key === k);
-  function daysLeft(expires) { if (!expires) return ""; const d = Math.ceil((expires * 1000 - Date.now()) / 86400000); return d <= 0 ? "Expired" : d === 1 ? "Expires in 1 day" : "Expires in " + d + " days"; }
+  function daysLeft(expires) { if (!expires) return ""; const d = Math.ceil((expires * 1000 - Date.now()) / 86400000); return tr(d <= 0 ? "Expired" : d === 1 ? "Expires in 1 day" : "Expires in " + d + " days"); }
+  const endsSoon = expires => !!expires && expires * 1000 - Date.now() < 2 * 86400000;
   const dot = (id, cls) => { $(id).className = "state" + (cls ? " " + cls : ""); };
 
   const VPN = {
@@ -508,17 +567,17 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     setText("version", s.version || "");
     const app = appByKey(choice) || appByKey("altload") || {name:"AltLoad", about:"", key:"altload"};
     const missing = [];
-    if (!vpnOk) missing.push("the VPN");
-    if (!pairOk) missing.push("pairing");
-    if (dev === false) missing.push("Developer Mode");
-    if (!acct) missing.push("your Apple ID");
+    if (!vpnOk) missing.push(tr("the VPN"));
+    if (!pairOk) missing.push(tr("pairing"));
+    if (dev === false) missing.push(tr("Developer Mode"));
+    if (!acct) missing.push(tr("your Apple ID"));
     const busy = s.job && !s.job.done, ready = missing.length === 0;
     setText("hero-name", app.name); setText("pick-name", app.name); setText("pick-about", app.about || "");
     setHTML("pick-icon", appIcon(app.key));
     setText("install-label", "Install " + app.name);
     $("install-button").disabled = !ready || busy;
     setText("hero-status", busy ? s.job.message : ready ? "Ready to install" : "Not ready yet");
-    setText("install-note", ready ? (s.sign_in_apps && /altstore|sidestore|livecontainer/.test(app.key) ? app.name + " will be signed in with your Apple ID." : "") : "Still needed: " + missing.join(", ").replace(/, ([^,]*)$/, " and $1") + ".");
+    setText("install-note", ready ? (s.sign_in_apps && /altstore|sidestore|livecontainer/.test(app.key) ? app.name + " will be signed in with your Apple ID." : "") : "Still needed: " + list(missing) + ".");
     setText("set-install", ready ? "" : "Setup needed");
     dot("dot-tunnel", vpnOk ? "ok" : vstate === "checking" ? "wait" : "bad"); setText("setup-tunnel", vpn[0]);
     dot("dot-pair", pairOk ? "ok" : "bad"); setText("setup-pair", pairOk ? "Paired" : "Not paired");
@@ -538,7 +597,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     const apps = state.apps || [];
     $("apps-none").hidden = apps.length > 0; $("apps-list").hidden = apps.length === 0; $("apps-refresh").hidden = apps.length === 0;
     setHTML("apps-list", apps.map(a => {
-      const left = daysLeft(a.expires), warn = /Expired|1 day|2 days/.test(left);
+      const left = daysLeft(a.expires), warn = endsSoon(a.expires);
       return '<button class="row tall" data-app="' + esc(a.bundle_id) + '" style="--inset:68px"><span class="app">' + appIcon(a.name) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub" style="' + (warn ? 'color:var(--bad)' : '') + '">' + esc((a.version ? a.version + " · " : "") + left) + '</span></div>' + CHEV + '</button>';
     }).join(""));
     if (currentScreen() === "app" && sheetApp) {
@@ -578,7 +637,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     const running = RUNNING.includes(st);
     setText("pair-start", running ? "Cancel Pairing" : st === "paired" ? "Pair Again" : "Start Pairing");
     $("pair-start").className = "btn" + (running ? "" : " primary");
-    pip.update(running ? (p.code || "") : "", p.message || "", running);
+    pip.update(running ? (p.code || "") : "", tr(p.message || ""), running);
   }
   function renderJob() {
     const j = state.job;
@@ -605,7 +664,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   }
   function renderCerts() {
     if (!state.certificates) return;
-    setHTML("certs-list", state.certificates.length ? state.certificates.map(c => '<div class="row tall"><div class="grow"><span class="name">' + esc(c.name || "Certificate") + (c.current ? ' <span class="dim">(signs now)</span>' : '') + '</span><span class="sub">Until ' + esc(c.expires ? new Date(c.expires * 1000).toLocaleDateString() : "?") + '</span></div><button class="danger" style="min-height:44px;padding:0 4px" data-revoke="' + esc(c.serial) + '">Revoke</button></div>').join("") : '<div class="row tall"><div class="grow"><span class="name wrap dim">None yet. One is made with your first install.</span></div></div>');
+    setHTML("certs-list", state.certificates.length ? state.certificates.map(c => '<div class="row tall"><div class="grow"><span class="name">' + esc(c.name || "Certificate") + (c.current ? ' <span class="dim">(signs now)</span>' : '') + '</span><span class="sub">Until ' + esc(c.expires ? new Date(c.expires * 1000).toLocaleDateString(language) : "?") + '</span></div><button class="danger" style="min-height:44px;padding:0 4px" data-revoke="' + esc(c.serial) + '">Revoke</button></div>').join("") : '<div class="row tall"><div class="grow"><span class="name wrap dim">None yet. One is made with your first install.</span></div></div>');
   }
 
   const pip = (() => {
@@ -618,7 +677,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       ctx.fillStyle = g; ctx.fillRect(0, 0, 640, 352);
       ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.font = "300 96px -apple-system, sans-serif";
       ctx.fillText(code ? code.slice(0,3) + " " + code.slice(3) : "--- ---", 320, 180);
-      ctx.font = "500 24px -apple-system, sans-serif"; ctx.fillStyle = "#a3b8d6"; ctx.fillText((text || "AltLoad pairing").slice(0, 46), 320, 250);
+      ctx.font = "500 24px -apple-system, sans-serif"; ctx.fillStyle = "#a3b8d6"; ctx.fillText((text || tr("AltLoad pairing")).slice(0, 46), 320, 250);
       flip ^= 1; ctx.fillStyle = flip ? "#0a1b4d" : "#0a1b4e"; ctx.fillRect(639, 351, 1, 1);
     }
     const mode = () => video.webkitPresentationMode || (document.pictureInPictureElement === video ? "picture-in-picture" : "inline");
@@ -723,12 +782,12 @@ button.row:active,a.row:active{background:var(--cell-hi)}
         setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); go("app"); return;
       }
       if (el.id === "as-refresh") { back(); await post({action:"apps.refresh", bundle_id: sheetApp.bundle_id}); return; }
-      if (el.id === "as-remove") { if (!confirm("Remove " + sheetApp.name + " from this iPhone? Its data goes too.")) return; back(); await post({action:"app.remove", bundle_id: sheetApp.bundle_id}); return; }
-      if (el.dataset.revoke) { if (!confirm("Revoke this certificate? Apps signed with it stop opening until they are installed again.")) return; await post({action:"cert.revoke", serial: el.dataset.revoke}); return; }
+      if (el.id === "as-remove") { if (!confirm(tr("Remove " + sheetApp.name + " from this iPhone? Its data goes too."))) return; back(); await post({action:"app.remove", bundle_id: sheetApp.bundle_id}); return; }
+      if (el.dataset.revoke) { if (!confirm(tr("Revoke this certificate? Apps signed with it stop opening until they are installed again."))) return; await post({action:"cert.revoke", serial: el.dataset.revoke}); return; }
       if (el.id === "toggle-updates") { await post({action:"setting.check-updates", on: !state.check_updates}); return; }
       if (el.id === "toggle-signin") { await post({action:"setting.sign-in-apps", on: !state.sign_in_apps}); return; }
       if (el.dataset.jobAnswer) { await post({action:"job.answer", answer: el.dataset.jobAnswer}); return; }
-      if (el.id === "job-cancel") { if (confirm("Stop this?")) await post({action:"job.cancel"}); return; }
+      if (el.id === "job-cancel") { if (confirm(tr("Stop this?"))) await post({action:"job.cancel"}); return; }
       if (el.id === "job-close") { lastJobDone = state.job && state.job.started; sheet(null); await post({action:"job.dismiss"}); return; }
       if (el.id === "job-retry") { lastJobDone = state.job && state.job.started; const k = state.job.app && state.job.app.key; await post({action:"job.dismiss"}); if (k && k !== "custom") await post({action:"app.install", key:k}); else sheet(null); return; }
     } catch (err) { toast(err.message || "altpair couldn't do that."); }
@@ -741,6 +800,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   window.addEventListener("pageshow", refresh);
 
   async function init() {
+    await loadWords();
     paintIcons();
     $("welcome-logo").src = ASSETS.logo;
     await refresh();

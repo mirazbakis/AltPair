@@ -29,6 +29,7 @@
 - **Nobody else's certificate.** Yours is reused, not revoked
 - **Quick refreshes.** When it can, altpair only fetches new profiles instead of sending the whole app again
 - **Looks like Settings.** The page is laid out like the iPhone's own Settings app
+- **In your language.** 45 languages, picked from your iPhone's or by you
 - **Free software**, with no ads
 
 ## Requirements

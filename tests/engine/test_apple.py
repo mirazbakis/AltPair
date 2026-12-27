@@ -78,7 +78,8 @@ class Apple:
     def base_headers(self, as_json):
         return {}
 
-    def plist_post(self, url, body):
+    def plist_post(self, url, body, extra=None):
+        assert (extra or {}).get("X-Apple-Client-App-Name"), "Apple answers -20970 to a request that names no app"
         r = body["Request"]
         if r["o"] == "init":
             self.email = r["u"]
@@ -149,6 +150,25 @@ class SignIn(unittest.TestCase):
     def test_wrong_password(self):
         with self.assertRaises(gsa.WrongPassword):
             self.login(Apple("right"), "wrong")
+
+    def test_no_such_account(self):
+        with self.assertRaises(gsa.UnknownAccount):
+            gsa.check({"Status": {"ec": -20970, "em": "entered incorrectly"}})
+
+    def test_a_busy_moment_between_new_identities(self):
+        class GS:
+            anisette_lock = threading.Lock()
+            anisette = unittest.mock.Mock()
+        mismatch, busy = gsa.IdentityMismatch("-29004"), gsa.ServiceRefused("HTTP 503")
+        with unittest.mock.patch.object(gsa.time, "sleep"):
+            with unittest.mock.patch.object(gsa, "login_on", side_effect=[mismatch, busy, busy, mismatch, "in"]):
+                self.assertEqual(gsa.login_with_new_identities(GS, "a", "b", None, "host"), "in")
+            # The first answer decides whether Apple takes the claim at all.
+            with unittest.mock.patch.object(gsa, "login_on", side_effect=[busy]), self.assertRaises(gsa.ServiceRefused):
+                gsa.login_with_new_identities(GS, "a", "b", None, "host")
+            with unittest.mock.patch.object(gsa, "login_on", side_effect=[mismatch] + [busy] * 9) as tried, self.assertRaises(gsa.ServiceRefused):
+                gsa.login_with_new_identities(GS, "a", "b", None, "host")
+            self.assertEqual(tried.call_count, 2 + gsa.BUSY_TRIES)
 
     def test_what_comes_next(self):
         self.assertEqual(self.login(Apple("right", {"au": "trustedDeviceSecondaryAuth"}))[::2],

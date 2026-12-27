@@ -17,9 +17,10 @@ import time
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
+from . import languages
 from . import state as disk_state
 from .page import PAGE
 
@@ -501,6 +502,8 @@ def create_server(state=None, port=0, on_action=None):
                 return "visibility"
             if path == prefix + "/icons":
                 return "icons"
+            if path.startswith(prefix + "/words/"):
+                return "words"
             return None
 
         def do_GET(self):
@@ -523,6 +526,13 @@ def create_server(state=None, port=0, on_action=None):
                     return
                 found = state.icons.snapshot() if state.icons is not None else {"state": "off", "icons": {}}
                 self._send(200, "application/json; charset=utf-8", json.dumps(found))
+                return
+            if route == "words":
+                if not self._valid_api_token():
+                    self._send(403, "text/plain; charset=utf-8", "Forbidden")
+                    return
+                wanted = unquote(urlsplit(self.path).path.rsplit("/", 1)[1]).split(",")
+                self._send(200, "application/json; charset=utf-8", json.dumps(languages.find(wanted)))
                 return
             if route in ("license", "notices"):
                 name = "LICENSE" if route == "license" else "THIRD_PARTY_NOTICES.md"
