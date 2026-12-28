@@ -595,6 +595,38 @@ class NewIdentities(unittest.TestCase):
         self.assertIsInstance(result, gsa.IdentityMismatch)
         self.assertEqual(len(tried), gsa.NEW_IDENTITIES + 1)
 
+    def test_a_refused_password_leaves_no_identity_behind(self):
+        forgotten = []
+
+        class Session:
+            info = {"client_info": "a Mac"}
+            anisette_lock = threading.Lock()
+
+            def __init__(self, server, adv, claim):
+                self.anisette = self
+
+            def forget(self):
+                forgotten.append(True)
+
+        tried = []
+
+        def login_on(gs, email, password, ask):
+            tried.append(True)
+            gsa.check({"Status": {"ec": -22406, "em": "incorrect"}})
+
+        adv = {"client_info": "<MacBookPro17,1> <Mac OS X;27.2.1;26B131>", "user_agent": "akd/1.0"}
+        with unittest.mock.patch.multiple(gsa, GrandSlam=Session, login_on=login_on, saved_route=lambda: None,
+                                          candidate_servers=lambda client: ["https://one.test", "https://two.test"]), \
+                unittest.mock.patch.object(gsa.anisette, "advertised", lambda client, server: adv):
+            with self.assertRaises(gsa.WrongPassword):
+                gsa.login("a@example.com", "password", None, lambda text: None, None)
+        self.assertEqual((len(tried), len(forgotten)), (1, 1))
+
+    def test_every_request_has_a_serial_number(self):
+        for as_json in (False, True):
+            headers = GrandSlamOverHttp("http://127.0.0.1").base_headers(as_json)
+            self.assertEqual(headers.get("X-Apple-I-SRL-NO"), gsa.SERIAL)
+
 
 if __name__ == "__main__":
     unittest.main()
