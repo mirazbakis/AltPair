@@ -178,7 +178,7 @@ class PageState:
         self._pairing = {
             "status": "not-paired",
             "code": "",
-            "message": "Start pairing to connect this device.",
+            "message": "",
             "attempt": 0,
             "reason": "",
         }
