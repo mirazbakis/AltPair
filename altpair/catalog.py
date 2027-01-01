@@ -72,6 +72,10 @@ APPS = [
      "feeds": [_nightly("LiveContainer/LiveContainer", "nightly", "LiveContainer+SideStore.ipa"),
                _pinned("Nightly", "https://github.com/LiveContainer/LiveContainer/releases/download/nightly/"
                                   "LiveContainer%2BSideStore.ipa")]},
+    {"key": "livecontainer2", "name": "LiveContainer 2", "about": "A second one, which shares its apps",
+     "bundle_id": "com.kdt.LiveContainer2", "copy": "LiveContainer2", "feeds": []},
+    {"key": "livecontainer3", "name": "LiveContainer 3", "about": "A third one, which shares its apps",
+     "bundle_id": "com.kdt.LiveContainer3", "copy": "LiveContainer3", "feeds": []},
     {"key": "husk", "name": "Husk", "about": "Android apps and games", "bundle_id": "com.husk.app",
      "feeds": [_source("https://raw.githubusercontent.com/Leviidev/Husk/main/altsource.json"),
                _github("Leviidev/Husk", "Husk.ipa"),
@@ -86,6 +90,10 @@ APPS = [
      "feeds": [_releases("https://api.github.com/repos/willfaust/Madeira/releases/latest", "Madeira"),
                _pinned("0.2.0", "https://github.com/willfaust/Madeira/releases/download/v0.2.0/Madeira-0.2.0.ipa")]},
 ]
+
+
+for _copy in [a for a in APPS if a.get("copy")]:
+    _copy["feeds"] = next(a["feeds"] for a in APPS if a["key"] == "livecontainer")
 
 
 def find(key):

@@ -25,7 +25,7 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import der, handover, icons, state
+from . import customize, uploads, der, handover, icons, state
 from .apple import portal as portal_mod
 from .device import services
 from .log import line as log
@@ -60,34 +60,40 @@ class Options:
     (bundle.livecontainer_copy), "" for the app as it is; main_profile: the
     extensions are signed with the app's profile, as SideStore's "Keep App
     Extensions (Use Main Profile)" signs them: one App ID for the whole app
-    (an app installed before 1.3.4 has an App ID for each)."""
+    (an app installed before 1.3.4 has an App ID for each); name: the name
+    under its icon; identifier: a custom App ID, as typed; tweaks: [[upload,
+    its own name]]."""
 
     def __init__(self, remove_extensions=False, increased_memory=False, icon="", copy="", main_profile=False,
-                 sign_in=True):
+                 sign_in=True, name="", identifier="", tweaks=()):
         self.remove_extensions, self.increased_memory, self.icon = remove_extensions, increased_memory, icon
         self.copy = copy if copy in LIVECONTAINER_COPIES else ""
         self.main_profile = main_profile
         # sign_in: add the library that signs the app in with this Apple ID (handover.py).
         self.sign_in = sign_in
+        self.name, self.identifier = name.strip()[:60], identifier.strip()
+        self.tweaks = [list(t) for t in tweaks if isinstance(t, (list, tuple)) and len(t) == 2
+                       and all(isinstance(x, str) for x in t)][:20]
 
     def json(self):
         return {"remove_extensions": self.remove_extensions, "increased_memory": self.increased_memory,
                 "icon": self.icon, "copy": self.copy, "main_profile": self.main_profile,
-                "sign_in": self.sign_in}
+                "sign_in": self.sign_in, "name": self.name, "identifier": self.identifier, "tweaks": self.tweaks}
 
     @classmethod
     def of(cls, d):
         d = d if isinstance(d, dict) else {}
         text = lambda k: d.get(k) if isinstance(d.get(k), str) else ""
         return cls(d.get("remove_extensions") is True, d.get("increased_memory") is True, text("icon"), text("copy"),
-                   d.get("main_profile") is True, d.get("sign_in") is not False)
+                   d.get("main_profile") is True, d.get("sign_in") is not False, text("name"), text("identifier"),
+                   d.get("tweaks") if isinstance(d.get("tweaks"), list) else ())
 
 
 # Installed: what altpair keeps of an app it installed (installed.json).
 FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "source_url": "", "ipa_path": "",
           "team": "", "expires": 0, "installed_at": 0, "icon_url": "", "ids": {}, "increased_memory": False,
           "kind": "", "cert_serial": "", "store_key": "", "origin": "", "channel": "", "custom_icon": "",
-          "lc_cert": "", "jit_requests": [], "jit_read": False}
+          "lc_cert": "", "jit_requests": [], "jit_read": False, "signer": ""}
 
 
 class Installed:
@@ -101,7 +107,8 @@ class Installed:
     lc_cert: LiveContainer's certificate for its JIT-less mode;
     jit_requests: the kinds of JIT request found in its code when it was
     signed (codesign.jit_requests), or since (`jit_read`: whether its code
-    was read; apps 1.3.2 and older signed were not)."""
+    was read; apps 1.3.2 and older signed were not); signer: the name of the
+    user's own certificate it is signed with, "" for the Apple ID."""
 
     def __init__(self, **kw):
         for k, default in FIELDS.items():
@@ -135,7 +142,7 @@ class Installed:
         refresh): its own, and Increased Memory Limit kept once it has it."""
         o = self.options
         return Options(o.remove_extensions, o.increased_memory or self.increased_memory, o.icon, o.copy,
-                       o.main_profile)
+                       o.main_profile, o.sign_in, o.name, o.identifier, o.tweaks)
 
 
 def custom_identifier(typed, team):
@@ -451,6 +458,7 @@ class Prepared:
         self.ids, self.increased_memory, self.kind, self.cert_serial = ids, increased_memory, kind, cert_serial
         self.requests = sorted(requests)
         self.takes_sign_in = False
+        self.notes = []
 
 
 def _unix(v):
@@ -529,6 +537,8 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
             bundle.replace_icon(ipa, main, picture)
         except ValueError as e:
             raise InstallError("the icon cannot be used: %s" % e)
+    notes = customized(ipa, opts)
+    main = ipa.main_app()
     bundles = ipa.bundles()
     takes_sign_in = False
     if opts.sign_in:
@@ -543,10 +553,11 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
     if ctx.previous:
         main_new = ctx.previous[1].get(main.dir) or ctx.previous[0]
     else:
-        main_new = ctx.reuse.pick or new_identifier(main.id, team)
+        main_new = ctx.reuse.pick or (custom_identifier(opts.identifier, team) if opts.identifier
+                                      else new_identifier(main.id, team))
     ids = identifiers(apps, main, main_new, ctx.previous[1] if ctx.previous else None)
     # A new App ID whose identifier exists: is an app installed under it?
-    if not ctx.previous and not ctx.reuse.pick and any(a.identifier == main_new for a in sh.app_ids):
+    if not ctx.previous and not ctx.reuse.pick and not opts.identifier and any(a.identifier == main_new for a in sh.app_ids):
         fresh = fresh_identifier(main.id, team, sh.on_device)
         if fresh != main_new:
             log("install: an app on the device is installed under %s; %s gets %s" % (main_new, main.name, fresh))
@@ -639,7 +650,100 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
     log("install: signed and packed in %.1f s" % (time.monotonic() - started))
     prepared = Prepared(signed_path(), size, ids[main.dir], expires or 0, main.version, ids, increased_memory, kind,
                         cert.serial, packing.requests)
-    prepared.takes_sign_in = takes_sign_in
+    prepared.takes_sign_in, prepared.notes = takes_sign_in, notes
+    return prepared
+
+
+def customized(ipa, opts):
+    """The name and the tweaks chosen for an app; what to say about them."""
+    if opts.name:
+        customize.rename(ipa, ipa.main_app(), opts.name)
+    if not opts.tweaks:
+        return []
+    paths = []
+    for name, shown in opts.tweaks:
+        path = uploads.path(name, "tweak")
+        if path is None:
+            raise InstallError("The tweak %s is gone: choose it again." % shown)
+        paths.append((path, shown))
+    try:
+        return customize.add_tweaks(ipa, ipa.main_app(), paths)
+    except customize.CustomizeError as e:
+        raise InstallError(str(e)) from e
+
+
+class OwnCertificate:
+    """A certificate the user has, with its provisioning profile."""
+
+    def __init__(self, p12_data, password, profile, udid=""):
+        try:
+            self.der, self.key = p12.open_p12(p12_data, password)
+            self.info = der.cert_info(self.der)
+            self.plist = bundle.profile_plist(profile)
+        except (p12.P12Error, bundle.BundleError, ValueError) as e:
+            raise InstallError(str(e)) from e
+        self.profile = profile
+        self.name = der.name_value(self.info.subject, "2.5.4.3") or "Certificate"
+        self.expires = _unix(self.plist.get("ExpirationDate"))
+        entitlements = self.plist.get("Entitlements")
+        self.entitlements = entitlements if isinstance(entitlements, dict) else {}
+        self.team, _, self.identifier = str(self.entitlements.get("application-identifier") or "").partition(".")
+        if not self.team or not self.identifier:
+            raise InstallError("The profile names no app.")
+        if self.der not in (self.plist.get("DeveloperCertificates") or []):
+            raise InstallError("The profile doesn't belong to this certificate.")
+        if min(self.expires or 0, self.info.not_after) < now():
+            raise InstallError("The certificate or its profile has expired.")
+        devices = self.plist.get("ProvisionedDevices")
+        plain = lambda u: str(u).replace("-", "").lower()
+        if self.plist.get("ProvisionsAllDevices") is not True and isinstance(devices, list) and udid and \
+                plain(udid) not in map(plain, devices):
+            raise InstallError("The profile doesn't include this iPhone.")
+
+    def app_identifier(self, wanted):
+        """The identifier an app gets: what it wants if the profile allows that."""
+        if self.identifier == "*":
+            return wanted
+        if self.identifier.endswith(".*"):
+            base = self.identifier[:-2]
+            return wanted if wanted.startswith(base + ".") else "%s.%s" % (base, wanted.rsplit(".", 1)[-1])
+        return self.identifier
+
+
+def sign_with_certificate(own, ipa_path, opts, status, progress):
+    """Signs an app with the user's own certificate; Apple isn't asked."""
+    status("Reading the app")
+    ipa = bundle.Ipa(ipa_path, lambda done, total: progress("Reading the app", done * 100 // max(total, 1)))
+    if opts.remove_extensions:
+        ipa.drop_extensions()
+    if opts.icon:
+        picture = icons.custom_icon(opts.icon)
+        if picture is None:
+            raise InstallError("The icon you chose is gone: choose it again.")
+        bundle.replace_icon(ipa, ipa.main_app(), picture)
+    notes = customized(ipa, opts)
+    main = ipa.main_app()
+    apps = sorted((b for b in ipa.bundles() if b.kind != bundle.FRAMEWORK), key=lambda b: b.depth())
+    wanted = opts.identifier or main.id
+    if opts.identifier:
+        custom_identifier(opts.identifier, own.team)
+    ids = identifiers(apps, main, own.app_identifier(wanted))
+    signings = {}
+    for b in apps:
+        entitlements = dict(own.entitlements)
+        named = ids[b.dir] if own.identifier.endswith("*") else ids[main.dir]
+        entitlements["application-identifier"] = "%s.%s" % (own.team, named)
+        signings[b.dir] = bundle.Signing(ids[b.dir], own.profile, entitlements)
+    plan = bundle.Plan(codesign.Identity(own.der, chain_for(own.info), own.key, own.team, own.name), signings)
+    status("Signing")
+    packing = bundle.sign(ipa, plan, signed_path(),
+                          lambda n, t: progress("Signing %d of %d" % (n, t), n * 100 // max(t, 1)))
+    status("Packing the app")
+    size = ipa.write(packing)
+    prepared = Prepared(signed_path(), size, ids[main.dir], min(own.expires, own.info.not_after), main.version, ids,
+                        own.entitlements.get(INCREASED_MEMORY) is True, kind_for(main.id, has_sidestore_framework(ipa)),
+                        "", packing.requests)
+    prepared.notes = notes
     return prepared
 
 

@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
-from . import languages
+from . import languages, uploads
 from . import state as disk_state
 from .page import PAGE
 
@@ -42,59 +42,77 @@ THEMES = frozenset({"system", "light", "dark"})
 ALLOWED_ACTIONS = frozenset({
     "pair.start", "pair.cancel", "open.settings", "open.shortcuts",
     "open.livecontainer", "open.developer-mode", "open.wireguard",
-    "open.altload-tunnel", "guide.skip", "guide.show", "pair.return",
+    "open.altload-tunnel", "open.discord", "guide.skip", "guide.show", "pair.return",
     "theme.set", "account.sign-in", "account.answer", "account.choose-team",
     "account.sign-out", "app.install", "app.install-url", "apps.refresh", "app.remove",
     "job.answer", "job.cancel", "job.dismiss", "cert.list", "cert.revoke", "cert.export",
     "pairing.export", "setting.sign-in-apps", "setting.check-updates", "update.check",
 })
-ACCOUNT_FIELDS = {
-    "account.sign-in": {"action", "email", "password"},
-    "account.answer": {"action", "answer"},
-    "account.choose-team": {"action", "team_id"},
-    "account.sign-out": {"action"},
-    "app.install": {"action", "key"},
-    "app.install-url": {"action", "url"},
-    "apps.refresh": {"action", "bundle_id"},
-    "app.remove": {"action", "bundle_id"},
-    "job.answer": {"action", "answer"},
-    "cert.revoke": {"action", "serial"},
-    "setting.sign-in-apps": {"action", "on"},
-    "setting.check-updates": {"action", "on"},
+# What an action carries: a text and its longest length, or bool.
+OPTIONS = "options"
+FIELDS = {
+    "theme.set": {"theme": 16},
+    "account.sign-in": {"email": 320, "password": 4096},
+    "account.answer": {"answer": 64},
+    "account.choose-team": {"team_id": 128},
+    "app.install": {"key": 64, OPTIONS: dict},
+    "app.install-url": {"url": 2048, OPTIONS: dict},
+    "app.install-upload": {"file": 64, "name": 200, OPTIONS: dict},
+    "app.install-source": {"link": 2048, "bundle_id": 256, "version": 64, OPTIONS: dict},
+    "app.install-certificate": {"file": 64, "name": 200, "p12": 64, "profile": 64, "password": 400, OPTIONS: dict},
+    "apps.refresh": {"bundle_id": 256},
+    "app.remove": {"bundle_id": 256},
+    "app.jit": {"bundle_id": 256},
+    "app.backup": {"bundle_id": 256},
+    "app.restore": {"bundle_id": 256, "file": 64},
+    "app.skip-update": {"bundle_id": 256, "version": 64},
+    "job.answer": {"answer": 200},
+    "cert.revoke": {"serial": 128},
+    "appid.delete": {"id": 128},
+    "crash.open": {"file": 300},
+    "source.add": {"link": 2048},
+    "source.remove": {"link": 2048},
+    "source.search": {"link": 2048, "words": 100},
+    "setting.sign-in-apps": {"on": bool},
+    "setting.check-updates": {"on": bool},
 }
-TEXT_LIMITS = {"key": 64, "url": 2048, "bundle_id": 256, "answer": 200, "serial": 128}
+ALLOWED_ACTIONS = ALLOWED_ACTIONS | frozenset(FIELDS) | frozenset({
+    "appid.list", "device.list", "group.list", "crash.list", "source.list", "history.list", "history.clear",
+})
+# The page's choices for an install, all optional.
+OPTION_FIELDS = {"remove_extensions": bool, "main_profile": bool, "increased_memory": bool, "icon": 64, "name": 60,
+                 "identifier": 155}
 MAX_REQUEST = 64 * 1024
 TOKEN_HEADER = "X-AltPair-Token"
 
 
+def _fits(value, kind):
+    return isinstance(value, bool) if kind is bool else isinstance(value, str) and len(value) <= kind
+
+
+def _valid_options(options):
+    if not isinstance(options, dict):
+        return False
+    rest = dict(options)
+    tweaks = rest.pop("tweaks", [])
+    return (
+        all(k in OPTION_FIELDS and _fits(v, OPTION_FIELDS[k]) for k, v in rest.items())
+        and isinstance(tweaks, list) and len(tweaks) <= 20
+        and all(isinstance(t, list) and len(t) == 2 and all(_fits(x, 200) for x in t) for t in tweaks)
+    )
+
+
 def _valid_action(payload):
     action = payload.get("action")
-    if action not in ALLOWED_ACTIONS:
+    if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
         return False
-    fields = ACCOUNT_FIELDS.get(action)
-    if fields is not None and set(payload) != fields:
+    fields = FIELDS.get(action, {})
+    given = set(payload) - {"action"}
+    if given - set(fields) or set(fields) - given - {OPTIONS}:
         return False
-    if action == "account.sign-in":
-        return (
-            isinstance(payload["email"], str)
-            and isinstance(payload["password"], str)
-            and len(payload["email"]) <= 320
-            and len(payload["password"]) <= 4096
-        )
-    if action in ("app.install", "app.install-url", "apps.refresh", "app.remove", "job.answer", "cert.revoke"):
-        return all(isinstance(payload[k], str) and len(payload[k]) <= TEXT_LIMITS[k]
-                   for k in payload if k != "action")
-    if action in ("setting.sign-in-apps", "setting.check-updates"):
-        return isinstance(payload["on"], bool)
-    if action == "account.answer":
-        return isinstance(payload["answer"], str) and len(payload["answer"]) <= 64
-    if action == "account.choose-team":
-        return isinstance(payload["team_id"], str) and len(payload["team_id"]) <= 128
-    return set(payload) == {"action"} or (
-        action == "theme.set"
-        and set(payload) == {"action", "theme"}
-        and payload["theme"] in THEMES
-    )
+    if OPTIONS in payload and not _valid_options(payload[OPTIONS]):
+        return False
+    return all(_fits(payload[k], fields[k]) for k in given if k != OPTIONS) and payload.get("theme", "dark") in THEMES
 
 
 class ServerInstance:
@@ -182,6 +200,7 @@ class PageState:
         self._last_install = None
         self._notice = None
         self._certificates = None
+        self._lists = {}
         self._sign_in_apps = settings.get("sign_in_apps", True) is not False
         self._check_updates = settings.get("check_updates", True) is not False
         self._update = ""
@@ -201,7 +220,7 @@ class PageState:
         with self._lock:
             self._job = {"kind": kind, "title": str(title)[:160], "app": dict(app), "stage": "connect",
                          "message": "Starting", "progress": 0, "done": False, "ok": None,
-                         "result": "", "question": None, "started": int(time.time())}
+                         "result": "", "question": None, "apps": [], "started": int(time.time())}
 
     def update_job(self, **changes):
         with self._lock:
@@ -212,6 +231,28 @@ class PageState:
                     self._job[k] = v
                     if k == "stage":
                         self._job["progress"] = changes.get("progress", 0)
+
+    def set_job_apps(self, apps):
+        with self._lock:
+            if self._job is not None:
+                self._job["apps"] = [{"bundle_id": i, "name": n, "state": "waiting"} for i, n in apps]
+
+    def set_job_app(self, bundle_id, how):
+        with self._lock:
+            for app in (self._job or {}).get("apps", ()):
+                if app["bundle_id"] == bundle_id:
+                    app["state"] = how
+
+    def set_list(self, name, items=None, error="", loading=False):
+        """A list the page asked for. The last one stays while a new one loads."""
+        with self._lock:
+            before = self._lists.get(name, {})
+            self._lists[name] = {"items": before.get("items") if loading or error else items, "error": str(error)[:400],
+                                 "loading": bool(loading), "at": time.time()}
+
+    def lists(self):
+        with self._lock:
+            return json.loads(json.dumps(self._lists))
 
     def end_job(self, ok, result):
         with self._lock:
@@ -330,7 +371,8 @@ class PageState:
             screen, tab, theme = self._screen, self._tab, self._theme
             guide_complete = self._guide_complete
             signin = dict(self._signin)
-            job = dict(self._job) if self._job else None
+            job = json.loads(json.dumps(self._job)) if self._job else None
+            lists = {name: found["at"] for name, found in self._lists.items()}
             developer_mode = self._developer_mode
             last_install = self._last_install
             notice = self._notice if self._notice and time.time() - self._notice["at"] < 20 else None
@@ -363,6 +405,9 @@ class PageState:
                     "expires": entry.expires,
                     "icon_url": entry.shown_icon(),
                     "kind": entry.kind,
+                    "signer": entry.signer,
+                    "origin": entry.origin,
+                    "original_id": entry.original_id,
                 }
                 for entry in installed()
             ]
@@ -394,6 +439,7 @@ class PageState:
                 "sign_in_apps": sign_in_apps,
                 "check_updates": check_updates,
                 "update": update,
+                "lists": lists,
                 "ready": {
                     "tunnel": tunnel_ready,
                     "pairing": pairing["status"] == "paired",
@@ -502,6 +548,10 @@ def create_server(state=None, port=0, on_action=None):
                 return "visibility"
             if path == prefix + "/icons":
                 return "icons"
+            if path == prefix + "/lists":
+                return "lists"
+            if path.startswith(prefix + "/upload/"):
+                return "upload"
             if path.startswith(prefix + "/words/"):
                 return "words"
             return None
@@ -519,6 +569,12 @@ def create_server(state=None, port=0, on_action=None):
                     self._send(403, "text/plain; charset=utf-8", "Forbidden")
                     return
                 self._send(200, "application/json; charset=utf-8", json.dumps(state.snapshot()))
+                return
+            if route == "lists":
+                if not self._valid_api_token():
+                    self._send(403, "text/plain; charset=utf-8", "Forbidden")
+                    return
+                self._send(200, "application/json; charset=utf-8", json.dumps(state.lists()))
                 return
             if route == "icons":
                 if not self._valid_api_token():
@@ -553,16 +609,39 @@ def create_server(state=None, port=0, on_action=None):
                 return
             self._send(404, "text/plain; charset=utf-8", "Not found")
 
+        def _upload(self):
+            """A file chosen on the page: /upload/<kind>/<its name>."""
+            parts = [unquote(p) for p in urlsplit(self.path).path[len(prefix + "/upload/"):].split("/")]
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if len(parts) != 2:
+                    raise ValueError
+                if parts[0] == "icon":
+                    if not 0 < length <= uploads.KINDS["icon"][1]:
+                        raise uploads.UploadError("That picture is too large.")
+                    from . import icons
+                    name = icons.save_custom_icon(self.rfile.read(length))
+                else:
+                    name = uploads.save(parts[0], parts[1], length, self.rfile.read)
+            except (ValueError, OSError, uploads.UploadError) as e:
+                self.close_connection = True
+                self._send(400, "text/plain; charset=utf-8", str(e) or "That file can't be used.")
+                return
+            self._send(200, "application/json; charset=utf-8", json.dumps({"file": name}))
+
         def do_POST(self):
             if not self._valid_local_request():
                 self._send(403, "text/plain; charset=utf-8", "Forbidden")
                 return
             route = self._route()
-            if route not in ("action", "visibility"):
+            if route not in ("action", "visibility", "upload"):
                 self._send(404, "text/plain; charset=utf-8", "Not found")
                 return
             if not self._valid_api_token():
                 self._send(403, "text/plain; charset=utf-8", "Forbidden")
+                return
+            if route == "upload":
+                self._upload()
                 return
             if route == "visibility":
                 try:
@@ -603,7 +682,7 @@ def create_server(state=None, port=0, on_action=None):
                     try:
                         action_result = on_action(action)
                     finally:
-                        if payload.get("action") == "account.sign-in":
+                        if "password" in payload:
                             payload["password"] = ""
                     if action_result is False:
                         self._send(503, "text/plain; charset=utf-8", "Could not open the requested app.")

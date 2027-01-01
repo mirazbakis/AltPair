@@ -10,7 +10,7 @@
 
 import threading
 
-from . import ashell, awake
+from . import ashell, awake, history, sources
 from .log import line as log
 from .log import redact
 from .randomness import pairing_code
@@ -21,6 +21,7 @@ APP_URLS = {
     "open.livecontainer": "livecontainer://",
     "open.developer-mode": "App-Prefs:root=Privacy&path=DEVELOPER_MODE",
     "open.wireguard": "wireguard://",
+    "open.discord": "https://discord.gg/KZQFCpcrss",
     "open.altload-tunnel": "https://altload.org/AltLoad.conf",
 }
 
@@ -56,8 +57,9 @@ class PairingController:
             if action.get("action", "").startswith("account."):
                 return self.account.action(action)
             return self._job_action(action)
-        if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export",
-                      "update.check"):
+        if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export", "update.check",
+                      "appid.list", "device.list", "group.list", "crash.list", "source.list", "history.list",
+                      "history.clear"):
             return self._job_action({"action": action})
         if action == "pair.return":
             return
@@ -210,9 +212,52 @@ class PairingController:
         sign_in = self.page_state.sign_in_apps()
         try:
             if name == "app.install":
-                started = jobs.install_app(request["key"], sign_in)
+                started = jobs.install_app(request["key"], sign_in, request.get("options"))
             elif name == "app.install-url":
-                started = jobs.install_url(request["url"], sign_in)
+                started = jobs.install_url(request["url"], sign_in, request.get("options"))
+            elif name == "app.install-upload":
+                started = jobs.install_upload(request["file"], request["name"], sign_in, request.get("options"))
+            elif name == "app.install-source":
+                started = jobs.install_from_source(request["link"], request["bundle_id"], request["version"], sign_in,
+                                                   request.get("options"))
+            elif name == "app.install-certificate":
+                started = jobs.install_with_certificate(request["file"], request["name"], request["p12"],
+                                                        request["profile"], request["password"], request.get("options"))
+            elif name == "app.jit":
+                started = jobs.enable_jit(request["bundle_id"])
+            elif name == "app.backup":
+                started = jobs.back_up(request["bundle_id"])
+            elif name == "app.restore":
+                started = jobs.restore(request["bundle_id"], request["file"])
+            elif name == "app.skip-update":
+                sources.skip(request["bundle_id"], request["version"])
+                return jobs.load_sources(False)
+            elif name == "appid.delete":
+                started = jobs.delete_app_id(request["id"])
+            elif name == "appid.list":
+                return jobs.load_app_ids()
+            elif name == "device.list":
+                return jobs.load_devices()
+            elif name == "group.list":
+                return jobs.load_groups()
+            elif name == "crash.list":
+                return jobs.load_crashes()
+            elif name == "crash.open":
+                return jobs.load_crash(request["file"])
+            elif name == "source.list":
+                return jobs.load_sources()
+            elif name == "source.add":
+                return jobs.add_source(request["link"])
+            elif name == "source.remove":
+                sources.remove(request["link"])
+                return jobs.load_sources(False)
+            elif name == "source.search":
+                return jobs.search_sources(request["link"], request["words"])
+            elif name in ("history.list", "history.clear"):
+                if name == "history.clear":
+                    history.clear()
+                self.page_state.set_list("history", history.entries())
+                return True
             elif name == "apps.refresh":
                 started = jobs.refresh(request["bundle_id"])
             elif name == "app.remove":

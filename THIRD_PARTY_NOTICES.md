@@ -1,5 +1,12 @@
 # Third-party notices
 
+## ElleKit
+
+`altpair/assets/ellekit.zip`, the hooking library added to an app when one of
+its tweaks needs it, is [ElleKit](https://github.com/tealbathingsuit/ellekit) by
+Évelyne Bélanger, under the BSD 3-Clause license in
+`altpair/assets/ElleKit-LICENSE.txt`.
+
 ## BariStore
 
 The following implementation files and portions were copied from BariStore at commit

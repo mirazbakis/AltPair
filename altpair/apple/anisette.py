@@ -184,6 +184,10 @@ class Headers:
         return d
 
 
+# Macs since 2021 have ten characters without vowels.
+SERIAL_LETTERS = "0123456789CDFGHJKLMNPQRTVWXY"
+
+
 class Anisette:
     def __init__(self, server, info):
         self.server = server      # made the identity, names its file, provisions
@@ -216,6 +220,14 @@ class Anisette:
 
     def device_id(self):
         return str(uuid.UUID(bytes=self.keychain_id))
+
+    def serial(self):
+        """The serial number Apple is told, always the same one for an identity. Without
+        one Apple refuses most new identities (-29004), and since 2027-01-01 it answers
+        -20970 to the number every sideloader shared. Identities made with that one are
+        taken with another."""
+        digest = hashlib.sha256(b"serial number" + self.keychain_id).digest()
+        return "".join(SERIAL_LETTERS[b % len(SERIAL_LETTERS)] for b in digest[:10])
 
     def local_user(self):
         return hashlib.sha256(self.keychain_id).hexdigest()

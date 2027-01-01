@@ -179,7 +179,7 @@ def prepare(ipa, main, bundles):
     return "token" if TOKEN_MARK in whole else True
 
 
-def sidestore_settings(server):
+def sidestore_settings(server, serial):
     """SideStore's settings: this iPhone is registered, and what it signs in
     with is set to what altpair signed in with. It must not move to another server by itself: one on another Apple library
     makes a new identity, which ends the sign-in."""
@@ -191,6 +191,8 @@ def sidestore_settings(server):
         "disableAnisetteRotation": True,
         "customAnisetteClientInfo": CLIENT_INFO,
         "customAnisetteUserAgent": USER_AGENT,
+        # The one the identity has, or Apple takes it for another device.
+        "customAnisetteSerialNumber": serial,
     }
 
 
@@ -224,7 +226,7 @@ def gather(bundle_id, gs, account, team, cert, password, person):
         given.update(token=account.xcode_token, adsid=account.adsid,
                      identifier=base64.b64encode(identity.keychain_id).decode(),
                      adiPb=base64.b64encode(identity.adi_pb).decode(),
-                     settings=sidestore_settings(identity.via))
+                     settings=sidestore_settings(identity.via, identity.serial()))
     return given
 
 

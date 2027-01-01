@@ -330,6 +330,17 @@ class Portal:
             raise PortalError("addAppId answered without an App ID")
         return to_app_id(r["appId"])
 
+    def delete_app_id(self, team, app_id):
+        self.call("deleteAppId", team, {"appIdId": app_id})
+
+    def devices(self, team):
+        return [{"name": _s(d, "name"), "udid": _s(d, "deviceNumber")}
+                for d in _list(self.call("listDevices", team), "devices")]
+
+    def groups(self, team):
+        return [{"name": _s(g, "name"), "identifier": _s(g, "identifier")}
+                for g in _list(self.call("listApplicationGroups", team), "applicationGroupList")]
+
     def update_features(self, team, app, features):
         body = dict(features)
         body["appIdId"] = app.id

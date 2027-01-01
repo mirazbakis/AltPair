@@ -14,6 +14,8 @@ import base64
 import json
 from pathlib import Path
 
+from . import page_tools
+
 _ASSETS = Path(__file__).resolve().parent / "assets"
 _IMAGES = {
     "logo": "altload.png", "altstore": "app-altstore.png", "sidestore": "app-sidestore.png",
@@ -122,6 +124,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
 .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden;margin:14px 16px 6px}
 .bar span{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
 .check{width:16px;height:16px;stroke:var(--accent);fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.report{margin:0;padding:12px 16px;font:12px/16px ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;-webkit-user-select:text;user-select:text}
 .err{color:var(--bad);font-size:13px;line-height:18px;padding:8px calc(var(--side) + 16px) 0;margin:0}
 .dim{color:var(--dim)}
 .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s;z-index:20}
@@ -190,6 +193,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <div class="group">
       <button class="row ic" data-go="install"><span class="ico" data-ic="app-installation"></span><span class="grow name">Install</span><span class="value" id="set-install"></span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="apps"><span class="ico" data-ic="background-app-refresh"></span><span class="grow name">My Apps</span><span class="value" id="set-apps"></span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="sources"><span class="ico" data-ic="sources"></span><span class="grow name">Sources</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
     <div class="group">
       <button class="row ic" data-go="vpn"><span class="ico" data-ic="vpn"></span><span class="grow name">VPN</span><span class="value" id="set-vpn"></span><svg class="chev"><use href="#chev"/></svg></button>
@@ -197,6 +201,11 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <button class="row ic" data-go="devmode"><span class="ico" data-ic="developer-tools"></span><span class="grow name">Developer Mode</span><span class="value" id="set-dev"></span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
     <div class="group">
+      <button class="row ic" data-go="crashes"><span class="ico" data-ic="crash-reports"></span><span class="grow name">Crash Reports</span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="history"><span class="ico" data-ic="history"></span><span class="grow name">History</span><svg class="chev"><use href="#chev"/></svg></button>
+    </div>
+    <div class="group">
+      <button class="row ic" data-go="portal"><span class="ico" data-ic="portal"></span><span class="grow name">Developer Portal</span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="certs"><span class="ico" data-ic="person-passkey"></span><span class="grow name">Certificates</span><svg class="chev"><use href="#chev"/></svg></button>
       <div class="row"><span class="grow name">Sign in to installed apps</span><button class="switch" role="switch" id="toggle-signin" aria-checked="true" aria-label="Sign in to installed apps"></button></div>
     </div>
@@ -222,7 +231,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <button class="btn primary" id="install-button"><span id="install-label">Install AltLoad</span></button>
     <p class="foot" id="install-note" style="text-align:center"></p>
     <p class="head">App</p>
-    <div class="group"><button class="row ic tall" data-go="choose" style="--inset:68px"><span class="app" id="pick-icon"></span><div class="grow"><span class="name" id="pick-name"></span><span class="sub" id="pick-about"></span></div><svg class="chev"><use href="#chev"/></svg></button></div>
+    <div class="group"><button class="row ic tall" data-go="choose" style="--inset:68px"><span class="app" id="pick-icon"></span><div class="grow"><span class="name" id="pick-name"></span><span class="sub" id="pick-about"></span></div><svg class="chev"><use href="#chev"/></svg></button><button class="row" data-go="customize"><span class="grow name">Customize</span><span class="value" data-custom></span><svg class="chev"><use href="#chev"/></svg></button></div>
     <p class="head">Setup</p>
     <div class="group">
       <button class="row" data-go="vpn"><span class="state" id="dot-tunnel"></span><span class="grow name">VPN</span><span class="value" id="setup-tunnel"></span><svg class="chev"><use href="#chev"/></svg></button>
@@ -242,7 +251,10 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <p class="head">Your own</p>
     <div class="group"><div class="row"><input class="field" id="ipa-url" type="url" inputmode="url" placeholder="https://example.com/app.ipa" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="IPA link"></div>
       <button class="row center link" id="ipa-url-go">Install from This Link</button></div>
-    <p class="foot">Paste a link to an IPA file that starts with https://.</p>
+    <div class="group"><button class="row center link" data-file="ipa"><span id="file-ipa">Choose an IPA File</span></button></div>
+    <div class="group"><button class="row" data-go="customize"><span class="grow name">Customize</span><span class="value" data-custom></span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row" data-go="sources"><span class="grow name">Sources</span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row" data-go="certsign"><span class="grow name">Sign with a Certificate</span><svg class="chev"><use href="#chev"/></svg></button></div>
   </div>
 </section>
 
@@ -262,8 +274,11 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   <div class="nav"><button class="back" data-back><svg viewBox="0 0 12 21"><path d="M10.5 1.5L2 10.5l8.5 9"/></svg><span class="bt"></span></button><span class="navtitle" id="app-navtitle"></span><span></span></div>
   <div class="col">
     <div class="hero"><span class="big" id="as-icon"></span><h2 id="as-name"></h2><p id="as-detail"></p></div>
+    <div class="group" id="as-updates" hidden><button class="row center link" id="as-update"><span id="as-update-text">Update</span></button><button class="row center" id="as-skip">Skip This Update</button></div>
+    <div class="group"><button class="row center link" id="as-jit">Open with JIT</button></div>
+    <div class="group"><button class="row center link" id="as-backup">Back Up Its Data</button><button class="row center link" data-file="restore"><span id="as-restore">Restore a Backup</span></button></div>
     <div class="group"><button class="row center link" id="as-refresh">Refresh</button><button class="row center danger" id="as-remove">Remove from This iPhone</button></div>
-    <p class="foot">Removing an app also removes its data.</p>
+    <p class="foot" id="as-note">Removing an app also removes its data.</p>
   </div>
 </section>
 
@@ -361,6 +376,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   <div class="nav"><button class="back" data-back><svg viewBox="0 0 12 21"><path d="M10.5 1.5L2 10.5l8.5 9"/></svg><span class="bt"></span></button><span class="navtitle">About</span><span></span></div>
   <div class="col">
     <div class="hero"><img class="big" data-logo alt="AltLoad"><h2>AltLoad</h2><p>altpair <span id="version"></span></p></div>
+    <div class="group"><button class="row link" data-action="open.discord">Join the Discord</button></div>
     <div class="group">
       <button class="row" data-action="guide.show"><span class="grow name">Show the Guide Again</span><svg class="chev"><use href="#chev"/></svg></button>
       <a class="row" href="./license" target="_blank" rel="noreferrer"><span class="grow"><span class="name">Licence</span><span class="sub">GNU AGPL v3 or later</span></span><svg class="chev"><use href="#chev"/></svg></a>
@@ -371,6 +387,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   </div>
 </section>
 
+__SCREENS__
 <div class="backdrop" id="backdrop"></div>
 
 <div class="sheet" id="job-sheet" role="dialog" aria-label="Progress"><div class="grab"></div>
@@ -473,6 +490,10 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     "person-passkey": ["blue", '<g fill="#fff"><circle cx="12" cy="10.5" r="3.7"/><path d="M5.2 22c.6-4.200 3.300-6 6.800-6 1 0 1.800.2 2.600.5l-.9 5.500z"/></g><g fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round"><circle cx="20.500" cy="15" r="2.600"/><path d="M20.500 17.600V24M20.500 21.500h2.300M20.500 23.800h1.800"/></g>'],
     "app-installation": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6.500v11.500M10.500 13.500L15 18l4.500-4.500M7.500 22.500h15"/></g>'],
     "background-app-refresh": ["gray", '<g fill="none" stroke="#fff" stroke-width="2.100" stroke-linecap="round" stroke-linejoin="round"><path d="M21.500 13A7 7 0 0 0 9 10.200M8.500 17A7 7 0 0 0 21 19.800"/><path d="M9.500 6.500v4h4M20.500 23.500v-4h-4"/></g>'],
+    "sources": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round"><path d="M15 7l8 4-8 4-8-4z"/><path d="M7 15l8 4 8-4M7 19l8 4 8-4" stroke-linecap="round"/></g>'],
+    "crash-reports": ["gray", '<path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6 16h4l2.500-7 4.500 13 2.500-6H24"/>'],
+    "history": ["gray", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="15" r="8"/><path d="M15 10.500V15l3 2"/></g>'],
+    "portal": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 10l-5 5 5 5M19 10l5 5-5 5"/></g>'],
     "iphone-on-iphone": ["gray", '<g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9.500" y="5.500" width="11" height="19" rx="2.800"/><path d="M13.500 21.500h3"/></g>']};
   function svgIcon(name) {
     const g = GLYPHS[name] || GLYPHS["iphone-on-iphone"];
@@ -507,7 +528,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     const label = e.querySelector(".bt"); if (label) label.textContent = prev.dataset.title || "Back";
     e.scrollTop = 0; e.classList.remove("scrolled");
     layout(true);
-    if (name === "certs") post({action:"cert.list"}).catch(() => {});
+    (LOADS[name] || []).forEach(action => post({action}).then(refresh, () => {}));
     if (name === "guide") drawGuide();
   }
   function back() { if (stack.length > 1) { stack.pop(); layout(true); } }
@@ -586,7 +607,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     dot("vpn-dot", vpnOk ? "ok" : vstate === "checking" ? "wait" : "bad");
     setText("vpn-name", vpn[0]); setText("vpn-sub", vpn[2]);
     dot("dev-dot", dev === true ? "ok" : dev === false ? "bad" : ""); setText("dev-value", dev === true ? "On" : dev === false ? "Off" : "Not checked");
-    renderCatalog(); renderApps(); renderSignin(); renderPairing(); renderJob(); renderCerts(); paintIcons();
+    renderCatalog(); renderApps(); renderSignin(); renderPairing(); renderJob(); renderCerts(); renderCustom(); loadLists(); paintIcons();
     document.querySelectorAll("[data-logo]").forEach(e => { if (!e.getAttribute("src")) e.src = ASSETS.logo; });
     if (s.notice && s.notice.at !== lastNotice) { lastNotice = s.notice.at; toast(s.notice.text); }
   }
@@ -598,11 +619,11 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     $("apps-none").hidden = apps.length > 0; $("apps-list").hidden = apps.length === 0; $("apps-refresh").hidden = apps.length === 0;
     setHTML("apps-list", apps.map(a => {
       const left = daysLeft(a.expires), warn = endsSoon(a.expires);
-      return '<button class="row tall" data-app="' + esc(a.bundle_id) + '" style="--inset:68px"><span class="app">' + appIcon(a.name) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub" style="' + (warn ? 'color:var(--bad)' : '') + '">' + esc((a.version ? a.version + " · " : "") + left) + '</span></div>' + CHEV + '</button>';
+      return '<button class="row tall" data-app="' + esc(a.bundle_id) + '" style="--inset:68px"><span class="app">' + appIcon(a.name) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub" style="' + (warn ? 'color:var(--bad)' : '') + '">' + esc((a.version ? a.version + " · " : "") + left) + '</span></div>' + (updateOf(a.bundle_id) ? '<span class="link">Update</span>' : '') + CHEV + '</button>';
     }).join(""));
     if (currentScreen() === "app" && sheetApp) {
       const a = apps.find(x => x.bundle_id === sheetApp.bundle_id);
-      if (a) { sheetApp = a; setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); }
+      if (a) { sheetApp = a; const to = updateOf(a.bundle_id); $("as-updates").hidden = !to; if (to) setText("as-update-text", "Update to " + to); $("as-refresh").hidden = !!a.signer; setText("as-note", a.signer ? "It is signed with your own certificate, so it can't be refreshed here." : "Removing an app also removes its data."); setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); }
     }
   }
   function renderSignin() {
@@ -647,11 +668,12 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     setText("job-message", j.done ? (j.ok ? "Done" : "It stopped") : j.message);
     $("job-bar").style.width = (j.done && j.ok ? 100 : j.progress || 0) + "%";
     const at = STAGES.map(x => x[0]).indexOf(j.stage);
-    setHTML("job-steps", j.kind === "install" ? STAGES.map(([k, label], i) => {
+    const HOW = {waiting:["", "Waiting"], working:[" wait", "Refreshing"], done:[" ok", "Done"], failed:[" bad", "Not refreshed"], gone:["", "Not on this iPhone"]};
+    setHTML("job-steps", (j.apps || []).length ? j.apps.map(a => '<div class="row"><span class="state' + (HOW[a.state] || HOW.waiting)[0] + '"></span><span class="grow name" data-keep>' + esc(a.name) + '</span><span class="value">' + (HOW[a.state] || HOW.waiting)[1] + '</span></div>').join("") : j.kind === "install" ? STAGES.map(([k, label], i) => {
       const done = j.done && j.ok || i < at, now = !j.done && i === at;
       return '<div class="row"><span class="state' + (done ? " ok" : now ? " wait" : "") + '"></span><span class="grow name">' + label + '</span></div>';
     }).join("") : "");
-    $("job-steps").hidden = j.kind !== "install";
+    $("job-steps").hidden = j.kind !== "install" && !(j.apps || []).length;
     const q = j.question;
     $("job-question").hidden = !q;
     if (q) { setText("job-q-title", q.title); setText("job-q-text", q.message); setHTML("job-q-options", q.options.map(o => '<div class="group" style="margin-top:12px"><button class="row center link" data-job-answer="' + esc(o) + '">' + esc(o) + '</button></div>').join("")); }
@@ -714,6 +736,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     };
   })();
 
+__TOOLS__
   let lastPair = null;
   async function refresh() {
     try {
@@ -742,6 +765,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   document.addEventListener("click", async e => {
     const el = e.target.closest("button, a"); if (!el) { if (e.target === $("backdrop") && openSheet !== "job-sheet") sheet(null); return; }
     try {
+      if (await toolClick(el)) return;
       if (el.id === "pair-start") {
         const running = RUNNING.includes(state.pairing.status);
         if (!running) pip.start();
@@ -764,8 +788,8 @@ button.row:active,a.row:active{background:var(--cell-hi)}
         await post({action: el.dataset.action}); return;
       }
       if (el.dataset.pick) { choice = el.dataset.pick; localStorage.setItem("altpair.app", choice); back(); render(); return; }
-      if (el.id === "ipa-url-go") { const u = $("ipa-url").value.trim(); if (!/^https:\/\//.test(u)) { toast("Paste a link that starts with https://"); return; } await post({action:"app.install-url", url:u}); return; }
-      if (el.id === "install-button") { await post({action:"app.install", key: choice}); return; }
+      if (el.id === "ipa-url-go") { const u = $("ipa-url").value.trim(); if (!/^https:\/\//.test(u)) { toast("Paste a link that starts with https://"); return; } await post({action:"app.install-url", url:u, options:chosen()}); return; }
+      if (el.id === "install-button") { await post({action:"app.install", key: choice, options:chosen()}); return; }
       if (el.id === "si-go") {
         const email = $("si-email").value.trim(), pw = $("si-password").value;
         if (!email || !pw) { setText("si-error", "Enter your Apple ID and password."); return; }
@@ -788,8 +812,11 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       if (el.id === "toggle-signin") { await post({action:"setting.sign-in-apps", on: !state.sign_in_apps}); return; }
       if (el.dataset.jobAnswer) { await post({action:"job.answer", answer: el.dataset.jobAnswer}); return; }
       if (el.id === "job-cancel") { if (confirm(tr("Stop this?"))) await post({action:"job.cancel"}); return; }
-      if (el.id === "job-close") { lastJobDone = state.job && state.job.started; sheet(null); await post({action:"job.dismiss"}); return; }
-      if (el.id === "job-retry") { lastJobDone = state.job && state.job.started; const k = state.job.app && state.job.app.key; await post({action:"job.dismiss"}); if (k && k !== "custom") await post({action:"app.install", key:k}); else sheet(null); return; }
+      if (el.id === "job-close") {
+        // The changes were for that app; the next one starts without them.
+        if (state.job && state.job.ok && state.job.kind === "install" && changes()) { custom = NOTHING(); $("cu-name").value = $("cu-id").value = ""; }
+        lastJobDone = state.job && state.job.started; sheet(null); await post({action:"job.dismiss"}); return; }
+      if (el.id === "job-retry") { lastJobDone = state.job && state.job.started; const k = state.job.app && state.job.app.key; await post({action:"job.dismiss"}); if (k && k !== "custom") await post({action:"app.install", key:k, options:chosen()}); else sheet(null); return; }
     } catch (err) { toast(err.message || "altpair couldn't do that."); }
     finally { refresh(); }
   });
@@ -815,4 +842,4 @@ button.row:active,a.row:active{background:var(--cell-hi)}
 </body>
 </html>"""
 
-PAGE = _TEMPLATE.replace("__ASSETS__", json.dumps(_embedded()))
+PAGE = _TEMPLATE.replace("__SCREENS__", page_tools.SCREENS).replace("__TOOLS__", page_tools.SCRIPT).replace("__ASSETS__", json.dumps(_embedded()))

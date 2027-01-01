@@ -77,7 +77,8 @@ class Handover(unittest.TestCase):
 
     def gathered(self, bundle_id, password="pw"):
         from types import SimpleNamespace as Some
-        gs = Some(anisette=Some(keychain_id=b"k" * 16, adi_pb=b"pb", via="https://ani3.stikstore.app"))
+        gs = Some(anisette=Some(keychain_id=b"k" * 16, adi_pb=b"pb", via="https://ani3.stikstore.app",
+                                serial=lambda: "C1"))
         account = Some(email="a@example.invalid", xcode_token="token", adsid="000", first_name="A", last_name="B")
         team = Some(id="TEAM123456", name="A B", kind="Individual", free=True)
         return handover.gather(bundle_id, gs, account, team, None, password, {"personId": "P1"})

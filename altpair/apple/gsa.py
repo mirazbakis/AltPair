@@ -94,11 +94,6 @@ REFUSED_SERVERS = 3
 # those that name none with -20970 without looking the account up.
 APP_NAME = (("X-Apple-I-Client-Bundle-Id", "com.mirazbakis.altpair"), ("X-Apple-Client-App-Name", "altpair"))
 
-# As isideload 1.0.1 sends it. Without a serial number Apple refuses most new
-# identities with -29004 (2026-12-28: it took 1 of 12, with one all 14). It
-# counts when the identity is made; those Apple took before keep working.
-SERIAL = "C02000000000"
-
 
 class ServiceRefused(LoginError):
     """Apple's front end answered HTTP 503: it refuses the client claimed."""
@@ -216,7 +211,7 @@ class GrandSlam:
                              ("User-Agent", self.info["user_agent"]),
                              ("X-Xcode-Version", "14.2 (14C18)"),
                              ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
-                             ("X-Apple-I-SRL-NO", SERIAL)])
+                             ("X-Apple-I-SRL-NO", self.anisette.serial())])
 
     def url(self, key):
         v = self.bag.get(key)

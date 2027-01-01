@@ -61,17 +61,28 @@ The script checks the package against its checksum before running anything. Next
 
 **Installing and signing**
 - **Apps:** AltLoad, AltStore Classic and Beta, SideStore and SideStore + LiveContainer, stable or nightly. Also Husk, UTM, MeloNX and Madeira
-- **Your own apps:** any IPA from an https link, or an `.ipa` file with `altpair --app`
+- **Your own apps:** an IPA from Files or an https link
+- **Sources:** add sources in AltStore's format, search their apps and get their updates
+- **Customize:** change an app's name, icon and App ID, and add `.dylib`, `.deb` and `.zip` tweaks
+- **Extensions and memory:** leave extensions out, give each its own App ID, or ask for Increased Memory Limit
+- **More LiveContainers:** a second and third one that share the first one's apps
+- **Your own certificate:** sign an app with a `.p12` and its profile. altpair deletes both afterwards
 - **Signed in already:** AltStore and SideStore get your Apple ID as they're installed. Turn it off in Settings
 - **Downloads that carry on:** one that breaks off goes on from where it was
 - **Developer team:** pick which team signs, if your Apple ID belongs to more than one
-- **Certificates:** see, export or revoke them
+- **Developer portal:** see App IDs, devices, app groups and certificates, and delete what you don't need
 
 **Pairing and refresh**
 - **On-device pairing:** enter a code in Settings, with no computer
 - **Pairing files:** SideStore, AltStore, LiveContainer and others get this iPhone's pairing file. You can export it too
 - **VPN check:** altpair sees LocalDevVPN and the AltLoad tunnel in WireGuard, and tells you when a different VPN is on
-- **My Apps:** every app altpair installed and when it expires, with **Refresh all**
+- **My Apps:** every app altpair installed and when it expires, with **Refresh all** and how far each one is
+
+**JIT, data and help**
+- **JIT:** open an app with JIT from My Apps
+- **App data:** back an app up to Files and put it back
+- **Crash Reports:** which apps crashed, and why in plain words
+- **History:** what altpair did lately, and what helps when something failed
 
 **Automatic refresh:** add a-Shell's **Execute Command** action with `altpair --refresh` to a Shortcut, then run it from a personal automation every few days.
 

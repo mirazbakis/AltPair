@@ -25,7 +25,7 @@ from altpair.randomness import pairing_code
 from altpair.signin import SignInController
 from altpair.apple import gsa, portal
 from altpair import state as private_state
-from altpair.web import ALLOWED_ACTIONS, MAX_REQUEST, PageState, claim_server_instance, disk_state, start_server
+from altpair.web import ALLOWED_ACTIONS, FIELDS, MAX_REQUEST, PageState, claim_server_instance, disk_state, start_server
 
 
 def api_headers(server, **overrides):
@@ -128,7 +128,7 @@ class PageServerTests(unittest.TestCase):
                 "pairing", "tunnel", "developer_mode", "account", "apps",
                 "signin", "apps_error", "job", "ready", "capabilities",
                 "version", "catalog", "last_install", "notice", "certificates", "sign_in_apps", "vpn",
-                "check_updates", "update",
+                "check_updates", "update", "lists",
             },
         )
         self.assertEqual(set(snapshot["pairing"]), {"status", "code", "message", "attempt", "reason"})
@@ -167,7 +167,8 @@ class PageServerTests(unittest.TestCase):
                 "cert.revoke": {"action": action, "serial": "ABC"},
                 "setting.sign-in-apps": {"action": action, "on": False},
                 "setting.check-updates": {"action": action, "on": False},
-            }.get(action, {"action": action})
+            }.get(action) or {"action": action, **{
+                k: False if kind is bool else {} if kind is dict else "x" for k, kind in FIELDS.get(action, {}).items()}}
             request = Request(
                 server.url + "action",
                 data=json.dumps(payload).encode(),

@@ -324,6 +324,7 @@ class GrandSlamOverHttp:
     def __init__(self, base):
         self.http = LocalApple(base)
         self.info = {"client_info": "<MacBookPro18,3> <Mac OS X;26.6;25F84>", "user_agent": "akd/1.0"}
+        self.anisette = gsa.anisette.Anisette("https://nobody.test", self.info)
 
     def headers(self):
         from altpair.apple import anisette
@@ -622,10 +623,12 @@ class NewIdentities(unittest.TestCase):
                 gsa.login("a@example.com", "password", None, lambda text: None, None)
         self.assertEqual((len(tried), len(forgotten)), (1, 1))
 
-    def test_every_request_has_a_serial_number(self):
+    def test_every_request_has_the_identitys_own_serial_number(self):
+        one, other = GrandSlamOverHttp("http://127.0.0.1"), GrandSlamOverHttp("http://127.0.0.1")
         for as_json in (False, True):
-            headers = GrandSlamOverHttp("http://127.0.0.1").base_headers(as_json)
-            self.assertEqual(headers.get("X-Apple-I-SRL-NO"), gsa.SERIAL)
+            self.assertEqual(one.base_headers(as_json).get("X-Apple-I-SRL-NO"), one.anisette.serial())
+        self.assertEqual(len(one.anisette.serial()), 10)
+        self.assertNotEqual(one.anisette.serial(), other.anisette.serial())
 
 
 if __name__ == "__main__":

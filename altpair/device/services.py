@@ -120,6 +120,7 @@ def developer_mode(session):
 
 AFC_MAGIC = b"CFA6LPAA"
 OP_STATUS, OP_DATA, OP_READ_DIR, OP_REMOVE, OP_MKDIR = 0x01, 0x02, 0x03, 0x08, 0x09
+OP_FILE_INFO = 0x0A
 OP_OPEN, OP_OPEN_RESULT, OP_READ, OP_WRITE, OP_CLOSE = 0x0D, 0x0E, 0x0F, 0x10, 0x14
 READ, WRITE_TRUNCATE = 1, 3
 
@@ -167,6 +168,27 @@ class Afc:
         """The names in a folder, without . and .."""
         body = self._op(OP_READ_DIR, self._path(path))
         return [n for n in body.decode("utf-8", "replace").split("\0") if n and n not in (".", "..")]
+
+    def info(self, path):
+        """What the device says of a file: st_ifmt, st_size…"""
+        words = self._op(OP_FILE_INFO, self._path(path)).decode("utf-8", "replace").split("\0")
+        return dict(zip(words[::2], words[1::2]))
+
+    def copy_file(self, path, out):
+        """Writes a file of any size to the file object `out`; its size."""
+        handle, size = self._fopen(path, READ), 0
+        try:
+            while True:
+                block = self._op(OP_READ, struct.pack("<QQ", handle, 1 << 20))
+                if not block:
+                    return size
+                out.write(block)
+                size += len(block)
+        finally:
+            try:
+                self._fclose(handle)
+            except Exception:
+                pass
 
     def remove(self, path):
         self._op(OP_REMOVE, self._path(path))
