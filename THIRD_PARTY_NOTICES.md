@@ -1,5 +1,28 @@
 # Third-party notices
 
+## idevice
+
+The protocols in `altpair/device/lockdown.py`, `altpair/device/mounter.py`,
+`altpair/device/dvt.py` and `altpair/device/about.py` (lockdown sessions,
+CoreDeviceProxy, the heartbeat, mounting the personalized developer disk image
+and its signing request, simulating the location, diagnostics, Developer Mode
+and the live logs) were read from
+[idevice](https://github.com/jkcoxson/idevice) and written again in Python.
+idevice is Copyright 2026 Jackson Coxson, under the MIT License, whose terms
+are the ones printed below for BariStore.
+
+## ldprobe
+
+Reaching this iPhone's lockdownd with no VPN, over an IPv6 socket bound to
+`lo0`, is [zhosix/ldprobe](https://github.com/zhosix/ldprobe)'s finding.
+altpair has none of its code.
+
+## Map, search and routes
+
+Tools › Location uses map data © OpenStreetMap contributors, under the Open
+Database License, through the servers of the OpenStreetMap Foundation, Photon
+(komoot) and FOSSGIS. None of their code is in altpair.
+
 ## ElleKit
 
 `altpair/assets/ellekit.zip`, the hooking library added to an app when one of

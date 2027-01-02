@@ -22,11 +22,15 @@ KINDS = {
     "ipa": ((".ipa",), 8192 * MB),
     "tweak": ((".dylib", ".deb", ".zip"), 256 * MB),
     "icon": ((".png", ".jpg", ".jpeg"), 20 * MB),
-    "p12": ((".p12", ".pfx"), 1 * MB),
+    "p12": ((".p12", ".pfx", ".pem", ".key"), 1 * MB),
+    "settings": ((".json",), 4 * MB),
     "profile": ((".mobileprovision",), 1 * MB),
     "backup": ((".zip",), 8192 * MB),
+    "config": ((".json", ".txt"), 64 * 1024),
+    "entitlements": ((".plist", ".entitlements", ".xml"), 32 * 1024),
+    "pairing": ((".plist", ".mobiledevicepairing", ".mobilepairing"), 256 * 1024),
 }
-NAME = re.compile(r"^(%s)-[0-9a-f]{16}\.[a-z0-9]{2,15}$" % "|".join(KINDS))
+NAME = re.compile(r"^(%s)-[0-9a-f]{16}\.[a-z0-9]{2,24}$" % "|".join(KINDS))
 
 
 class UploadError(Exception):

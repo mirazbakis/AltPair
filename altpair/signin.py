@@ -10,11 +10,10 @@
 
 import hashlib
 import json
-import os
 import threading
 import time
 
-from . import log, state
+from . import accounts, log, state
 from .http import Client
 
 SESSION_REUSE = 20 * 60
@@ -31,10 +30,9 @@ class SignInController:
         self._thread = None
         self._answer_event = None
         self._answer_value = None
-        self._session = None
-        self._session_at = 0.0
+        self._session = {}      # Apple ID -> ((gs, account, team), when)
         # Only in memory, never on disk: handed to AltStore/SideStore when they are installed.
-        self._password = ""
+        self._passwords = {}
         self._cooldown_until = self._read_cooldown()
 
     def _read_cooldown(self):
@@ -167,14 +165,14 @@ class SignInController:
                 email, password, self._ask, self._login_status, Client(timeout=30, fresh=True)
             )
             account.save()
+            accounts.add(account.email)
             teams = portal.Portal(gs, account).teams()
             if not teams:
                 raise ValueError("No developer team is available.")
             team = self._choose_team(email, teams, team_id, choose_team)
             with self._lock:
-                self._session = (gs, account, team)
-                self._session_at = time.monotonic()
-                self._password = password
+                self._session[account.email] = ((gs, account, team), time.monotonic())
+                self._passwords[account.email] = password
             self.page_state.set_signin(
                 "signed-in", email=account.email, message="Signed in.", team=team.id,
                 team_name=team.name,
@@ -236,41 +234,99 @@ class SignInController:
         if team != "mock-free-team":
             self.page_state.set_signin("error", email=email, message="Choose a team to continue.")
             return
+        saved = self.page_state.mock_accounts()[0]
+        self.page_state.set_mock_accounts(saved + ([] if email in saved else [email]), email)
         self.page_state.set_signin(
             "signed-in", email=email, message="Signed in.", team="mock-free-team",
             team_name="Personal team",
         )
 
-    def session(self):
+    def session(self, email=None):
+        """The signed-in session of an Apple ID, by default the checked one."""
         from .apple import gsa, portal
+        email = (email or accounts.default()).lower()
         with self._lock:
-            if self._session and time.monotonic() - self._session_at < SESSION_REUSE:
-                return self._session
-        pair = gsa.resume()
+            found = self._session.get(email)
+            if found and time.monotonic() - found[1] < SESSION_REUSE:
+                return found[0]
+        pair = gsa.resume(email or None)
         teams = portal.Portal(pair[0], pair[1]).teams()
         selected = self._saved_team(pair[1].email)
         team = next((item for item in teams if item.id == selected), None) or (teams[0] if teams else None)
         if team is None:
             raise RuntimeError("Choose a developer team before signing apps.")
         with self._lock:
-            self._session = (pair[0], pair[1], team)
-            self._session_at = time.monotonic()
-            return self._session
+            session = (pair[0], pair[1], team)
+            self._session[email] = (session, time.monotonic())
+            return session
 
-    def password(self):
+    def password(self, email=None):
+        email = (email or accounts.default()).lower()
         with self._lock:
-            return self._password
+            return self._passwords.get(email, "")
+
+    def _team_name(self, email):
+        try:
+            entry = json.loads(state.read_text("teams.json") or "{}").get(self._team_key(email), {})
+            return entry.get("id", ""), entry.get("name", "")
+        except (ValueError, AttributeError):
+            return "", ""
+
+    def use(self, email):
+        """Makes a saved Apple ID the one that signs."""
+        email = str(email or "").strip().lower()
+        if self.busy():
+            return False
+        if self.mock:
+            saved = self.page_state.mock_accounts()[0]
+            if email not in saved:
+                return False
+            self.page_state.set_mock_accounts(saved, email)
+        elif not accounts.use(email):
+            return False
+        self._show(email)
+        return True
+
+    def forget(self, email):
+        """Signs an Apple ID out. The next one in the list takes over."""
+        email = str(email or "").strip().lower()
+        if self.busy():
+            return False
+        with self._lock:
+            self._passwords.pop(email, None)
+            self._session.pop(email, None)
+        if self.mock:
+            saved, chosen = self.page_state.mock_accounts()
+            saved = [e for e in saved if e != email]
+            if chosen == email:
+                chosen = saved[0] if saved else ""
+            self.page_state.set_mock_accounts(saved, chosen)
+        else:
+            accounts.forget(email)
+            chosen = accounts.default()
+        self._show(chosen)
+        return True
+
+    def _show(self, email):
+        self.page_state.forget_account_lists()
+        if not email:
+            self.page_state.set_signin("signed-out", message="Signed out.")
+            return
+        team, team_name = self._team_name(email)
+        self.page_state.set_signin("signed-in", email=email, message="Signed in.", team=team, team_name=team_name)
+
+    def forget_sessions(self, passwords=False):
+        """After Anisette or Client Config changes: the next request signs in with them."""
+        with self._lock:
+            self._session.clear()
+            if passwords:
+                self._passwords.clear()
+
+    def busy(self):
+        return self._thread is not None and self._thread.is_alive()
 
     def sign_out(self):
-        with self._lock:
-            self._password = ""
-            self._session = None
-            self._session_at = 0
-        try:
-            os.remove(state.path("account.plist"))
-        except FileNotFoundError:
-            pass
-        self.page_state.set_signin("signed-out", message="Signed out.")
+        self.forget(self.page_state.mock_accounts()[1] if self.mock else accounts.default())
 
     def action(self, request):
         action = request.get("action")
@@ -286,6 +342,10 @@ class SignInController:
         if action == "account.sign-out":
             self.sign_out()
             return True
+        if action == "account.use":
+            return self.use(request.get("email"))
+        if action == "account.forget":
+            return self.forget(request.get("email"))
         return False
 
     def close(self):

@@ -62,10 +62,10 @@ class Options:
     Extensions (Use Main Profile)" signs them: one App ID for the whole app
     (an app installed before 1.3.4 has an App ID for each); name: the name
     under its icon; identifier: a custom App ID, as typed; tweaks: [[upload,
-    its own name]]."""
+    its own name]]; changes: the rest of Customize (customize.py)."""
 
     def __init__(self, remove_extensions=False, increased_memory=False, icon="", copy="", main_profile=False,
-                 sign_in=True, name="", identifier="", tweaks=()):
+                 sign_in=True, name="", identifier="", tweaks=(), changes=None):
         self.remove_extensions, self.increased_memory, self.icon = remove_extensions, increased_memory, icon
         self.copy = copy if copy in LIVECONTAINER_COPIES else ""
         self.main_profile = main_profile
@@ -74,11 +74,13 @@ class Options:
         self.name, self.identifier = name.strip()[:60], identifier.strip()
         self.tweaks = [list(t) for t in tweaks if isinstance(t, (list, tuple)) and len(t) == 2
                        and all(isinstance(x, str) for x in t)][:20]
+        self.changes = customize.clean(changes)
 
     def json(self):
         return {"remove_extensions": self.remove_extensions, "increased_memory": self.increased_memory,
                 "icon": self.icon, "copy": self.copy, "main_profile": self.main_profile,
-                "sign_in": self.sign_in, "name": self.name, "identifier": self.identifier, "tweaks": self.tweaks}
+                "sign_in": self.sign_in, "name": self.name, "identifier": self.identifier, "tweaks": self.tweaks,
+                "changes": self.changes}
 
     @classmethod
     def of(cls, d):
@@ -86,14 +88,15 @@ class Options:
         text = lambda k: d.get(k) if isinstance(d.get(k), str) else ""
         return cls(d.get("remove_extensions") is True, d.get("increased_memory") is True, text("icon"), text("copy"),
                    d.get("main_profile") is True, d.get("sign_in") is not False, text("name"), text("identifier"),
-                   d.get("tweaks") if isinstance(d.get("tweaks"), list) else ())
+                   d.get("tweaks") if isinstance(d.get("tweaks"), list) else (), d.get("changes"))
 
 
 # Installed: what altpair keeps of an app it installed (installed.json).
 FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "source_url": "", "ipa_path": "",
           "team": "", "expires": 0, "installed_at": 0, "icon_url": "", "ids": {}, "increased_memory": False,
           "kind": "", "cert_serial": "", "store_key": "", "origin": "", "channel": "", "custom_icon": "",
-          "lc_cert": "", "jit_requests": [], "jit_read": False, "signer": ""}
+          "lc_cert": "", "jit_requests": [], "jit_read": False, "signer": "", "apple_id": "", "note": "",
+          "deactivated": False}
 
 
 class Installed:
@@ -108,7 +111,8 @@ class Installed:
     jit_requests: the kinds of JIT request found in its code when it was
     signed (codesign.jit_requests), or since (`jit_read`: whether its code
     was read; apps 1.3.2 and older signed were not); signer: the name of the
-    user's own certificate it is signed with, "" for the Apple ID."""
+    user's own certificate it is signed with, "" for the Apple ID; apple_id:
+    the Apple ID that signed it, which refreshes it."""
 
     def __init__(self, **kw):
         for k, default in FIELDS.items():
@@ -142,7 +146,13 @@ class Installed:
         refresh): its own, and Increased Memory Limit kept once it has it."""
         o = self.options
         return Options(o.remove_extensions, o.increased_memory or self.increased_memory, o.icon, o.copy,
-                       o.main_profile, o.sign_in, o.name, o.identifier, o.tweaks)
+                       o.main_profile, o.sign_in, o.name, o.identifier, o.tweaks, o.changes)
+
+    def update_options(self):
+        """For a newer version: everything but the version itself."""
+        d = self.signing_options().json()
+        d["changes"] = {k: v for k, v in d["changes"].items() if k not in customize.TEXTS}
+        return d
 
 
 def custom_identifier(typed, team):
@@ -317,6 +327,7 @@ class Context:
     def __init__(self, gs, account, team, udid, device_name, session, ask, reuse=None, previous=None):
         self.gs, self.account, self.team = gs, account, team
         self.udid, self.device_name, self.session, self.ask = udid, device_name, session, ask
+        self.capabilities = []      # switched on in Entitlements
         self.reuse, self.previous = reuse or Reuse(), previous
 
 
@@ -329,13 +340,15 @@ class Shared:
         self.cert, self.app_ids, self.on_device = cert, app_ids, on_device
 
 
-def shared(portal, team, udid, device_name, session, ask):
-    """The four requests behind Shared, at the same time."""
+def shared(portal, team, udid, device_name, session, ask, on_device=None):
+    """The four requests behind Shared, at the same time. `on_device`: the
+    iPhone's apps when they were asked before (Pause to switch VPNs)."""
+    on_device_known = on_device
     with ThreadPoolExecutor(4) as pool:
         cert = pool.submit(certificate, portal, team, ask)
         device = pool.submit(portal.ensure_device, team, udid, device_name)
         app_ids = pool.submit(portal.app_ids, team)
-        on_device = pool.submit(device_ids, session)
+        on_device = pool.submit(lambda: device_ids(session) if on_device_known is None else on_device_known)
         device.result()
         return Shared(cert.result(), app_ids.result(), on_device.result())
 
@@ -432,7 +445,7 @@ def certificate(portal, team, ask):
     certs = portal.certificate_list(team)
     labels = ["Revoke %s%s (%s)" % (c.name, ", until %s" % date(c.expires) if c.expires else "", c.serial[-6:])
               for c in certs]
-    another = any(c.name == portal_mod.MACHINE_NAME for c in certs)
+    another = any(c.name in (portal_mod.MACHINE_NAME, portal_mod.machine_name()) for c in certs)
     options = labels + ([IMPORT_INSTEAD] if another else []) + ["Cancel"]
     if another:
         message = ("No room for another certificate. altpair's is another device's: revoking it stops that "
@@ -443,7 +456,7 @@ def certificate(portal, team, ask):
     pick = ask("No room for a certificate", message, options)
     if pick == IMPORT_INSTEAD:
         raise InstallError("Nothing was revoked. Export the certificate on the other device and import it here "
-                           "(Options › Apple ID › Certificates).")
+                           "(Certificates › Import Certificate or Key).")
     if pick not in labels:
         raise InstallError("Cancelled: no certificate was revoked.")
     c = certs[labels.index(pick)]
@@ -458,10 +471,10 @@ class Prepared:
         self.ids, self.increased_memory, self.kind, self.cert_serial = ids, increased_memory, kind, cert_serial
         self.requests = sorted(requests)
         self.takes_sign_in = False
-        self.notes = []
+        self.notes, self.profiles = [], []
 
 
-def _unix(v):
+def unix(v):
     if isinstance(v, datetime.datetime):
         return calendar.timegm(v.utctimetuple())
     return 0
@@ -529,14 +542,7 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
     if opts.copy:
         bundle.livecontainer_copy(ipa, opts.copy, team)
     main = ipa.main_app()
-    if opts.icon:
-        picture = icons.custom_icon(opts.icon)
-        if picture is None:
-            raise InstallError("The icon you chose is gone: choose it again.")
-        try:
-            bundle.replace_icon(ipa, main, picture)
-        except ValueError as e:
-            raise InstallError("the icon cannot be used: %s" % e)
+    change_icon(ipa, opts)
     notes = customized(ipa, opts)
     main = ipa.main_app()
     bundles = ipa.bundles()
@@ -603,6 +609,14 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
                 portal.add_increased_memory(team, app_id)
             except portal_mod.PortalError as e:
                 log("install: increased memory refused: %s" % e)
+        if ctx.capabilities and b.dir == main.dir:
+            # One at a time, so the error names the one Apple refused.
+            for capability in ctx.capabilities:
+                try:
+                    portal.add_capabilities(team, app_id, [capability])
+                except portal_mod.PortalError as e:
+                    raise InstallError("%s Some entitlements need a paid Apple Developer account. Turn it off in Tools › "
+                                       "Entitlements and try again." % e) from e
         return grouped, portal.profile(team, app_id)
 
     with ThreadPoolExecutor(min(len(own), 8)) as pool:
@@ -611,7 +625,7 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
     expires = None
     for b, (grouped, profile) in zip(own, answers):
         p = bundle.profile_plist(profile)
-        until = _unix(p.get("ExpirationDate"))
+        until = unix(p.get("ExpirationDate"))
         if until:
             expires = until if expires is None else min(expires, until)
         entitlements = p.get("Entitlements")
@@ -633,12 +647,14 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
         entitlements = dict(entitlements)
         if b.dir not in profiles:
             entitlements.pop(INCREASED_MEMORY, None)
+        if b.dir == main.dir:
+            customize.entitle(entitlements, opts.changes)
         entitlements["application-identifier"] = "%s.%s" % (team, app_id)
         entitlements["com.apple.developer.team-identifier"] = team
         plan_bundles[b.dir] = bundle.Signing(ids[b.dir], profile, entitlements)
     add_files = alt_certificate(bundles, main, cert, ctx.udid, info_edits)
-    plan = bundle.Plan(codesign.Identity(cert.der, chain_for(leaf_info), cert.key, team, common_name),
-                       plan_bundles, info_edits, add_files)
+    plan = bundle.Plan(hide_profile=opts.changes.get("hide_profile") is True, identity=codesign.Identity(cert.der, chain_for(leaf_info), cert.key, team, common_name),
+                       bundles=plan_bundles, info_edits=info_edits, add_files=add_files)
     status("Signing")
     started = time.monotonic()
     kind = "" if opts.copy else kind_for(main.id, has_sidestore_framework(ipa))
@@ -651,15 +667,35 @@ def prepare_and_sign(ctx, holder, ipa_path, opts, status, progress):
     prepared = Prepared(signed_path(), size, ids[main.dir], expires or 0, main.version, ids, increased_memory, kind,
                         cert.serial, packing.requests)
     prepared.takes_sign_in, prepared.notes = takes_sign_in, notes
+    prepared.profiles = [s.profile for s in plan_bundles.values()] if opts.changes.get("hide_profile") else []
     return prepared
 
 
+def change_icon(ipa, opts):
+    """Puts the picture chosen in Customize into the app."""
+    if not opts.icon:
+        return
+    picture = icons.custom_icon(opts.icon)
+    if picture is None:
+        raise InstallError("The icon you chose is gone: choose it again.")
+    try:
+        bundle.replace_icon(ipa, ipa.main_app(), picture)
+    except ValueError as e:
+        raise InstallError("the icon cannot be used: %s" % e)
+
+
 def customized(ipa, opts):
-    """The name and the tweaks chosen for an app; what to say about them."""
+    """What was chosen in Customize; what to say about it."""
+    notes = []
+    if opts.changes:
+        try:
+            notes = customize.apply(ipa, ipa.main_app(), opts.changes)
+        except customize.CustomizeError as e:
+            raise InstallError(str(e)) from e
     if opts.name:
         customize.rename(ipa, ipa.main_app(), opts.name)
-    if not opts.tweaks:
-        return []
+    if not opts.tweaks and not opts.changes.get("replace_substrate"):
+        return notes
     paths = []
     for name, shown in opts.tweaks:
         path = uploads.path(name, "tweak")
@@ -667,7 +703,7 @@ def customized(ipa, opts):
             raise InstallError("The tweak %s is gone: choose it again." % shown)
         paths.append((path, shown))
     try:
-        return customize.add_tweaks(ipa, ipa.main_app(), paths)
+        return notes + customize.add_tweaks(ipa, ipa.main_app(), paths, opts.changes)
     except customize.CustomizeError as e:
         raise InstallError(str(e)) from e
 
@@ -684,7 +720,7 @@ class OwnCertificate:
             raise InstallError(str(e)) from e
         self.profile = profile
         self.name = der.name_value(self.info.subject, "2.5.4.3") or "Certificate"
-        self.expires = _unix(self.plist.get("ExpirationDate"))
+        self.expires = unix(self.plist.get("ExpirationDate"))
         entitlements = self.plist.get("Entitlements")
         self.entitlements = entitlements if isinstance(entitlements, dict) else {}
         self.team, _, self.identifier = str(self.entitlements.get("application-identifier") or "").partition(".")
@@ -731,6 +767,8 @@ def sign_with_certificate(own, ipa_path, opts, status, progress):
     signings = {}
     for b in apps:
         entitlements = dict(own.entitlements)
+        if b.dir == main.dir:
+            customize.entitle(entitlements, opts.changes)
         named = ids[b.dir] if own.identifier.endswith("*") else ids[main.dir]
         entitlements["application-identifier"] = "%s.%s" % (own.team, named)
         signings[b.dir] = bundle.Signing(ids[b.dir], own.profile, entitlements)
@@ -821,7 +859,7 @@ def refresh_profiles(portal, team, session, entries, sh, status):
             return None, str(e)
         if not any(c == cert.der for c in p.get("DeveloperCertificates") or []):
             return None, "the new profile does not list the app's certificate"
-        return (profile, _unix(p.get("ExpirationDate"))), None
+        return (profile, unix(p.get("ExpirationDate"))), None
 
     with ThreadPoolExecutor(min(len(wanted), 8)) as pool:
         profiles = dict(zip(wanted, pool.map(fetch, wanted.values())))
@@ -873,6 +911,15 @@ def livecontainer_certificate_url(data, password):
         percent_encode(base64.b64encode(data).decode()), percent_encode(password))
 
 
+def with_udid(xml, session):
+    """A pairing file with the iPhone's ID in it, as AltLoad gives it to apps."""
+    udid = getattr(session, "udid", "")
+    found = plistlib.loads(xml)
+    if not udid or found.get("UDID"):
+        return xml
+    return plistlib.dumps(dict(found, UDID=udid), fmt=plistlib.FMT_XML)
+
+
 def place_pairing_file(session, installed_id, kind, record):
     """Writes the pairing record into apps that refresh themselves over the
     loopback. Destinations as the apps document them:
@@ -881,7 +928,9 @@ def place_pairing_file(session, installed_id, kind, record):
     rppairing; older SideStore and LiveContainer's built-in one read
     ALTPairingFile.mobiledevicepairing; AltStore Classic 2.3.1+ reads
     Documents/ALTPairingFile.plist (not the Beta); StikDebug reads
-    Documents/pairingFile.plist. LiveContainer without SideStore reads none."""
+    Documents/pairingFile.plist. LiveContainer without SideStore reads none.
+    With a lockdown record (pairing/imported.ForApps), each app gets the file
+    this iOS reads, and SideStore's two files one record each."""
     if kind == SIDESTORE:
         files = ("/Documents/ALTPairingFile.mobiledevicepairing", "/Documents/PairingFile_RemoteRP.plist")
         prefs = "/Library/Preferences/%s.plist" % installed_id
@@ -907,8 +956,20 @@ def place_pairing_file(session, installed_id, kind, record):
                 except services.ServiceError:
                     pass
 
-        xml = record.remote_only_xml()
+        legacy = getattr(record, "legacy", None) or record.remote_only_xml()
+        remote = record.remote_only_xml()
+        own = legacy != remote      # a lockdown record, which iOS before 27 reads
+        if prefs:
+            # SideStore asks for a file without the iPhone's ID again. AltStore takes the keys alone.
+            legacy, remote = with_udid(legacy, session), with_udid(remote, session)
+            if own:
+                files += (files[1].replace("RemoteRP", "Lockdown"),)
         for path in files:
+            # PairingFile_RemoteRP is the RemotePairing record; the rest take what this iOS reads.
+            rp = path.endswith("PairingFile_RemoteRP.plist")
+            if rp and getattr(record, "legacy", None) and not record.remote:
+                continue
+            xml = remote if rp else legacy
             mkdirs(path)
             afc.write_file(path, _Bytes(xml), len(xml))
         if prefs:
@@ -923,7 +984,7 @@ def place_pairing_file(session, installed_id, kind, record):
                 d = {}
             d = d if isinstance(d, dict) else {}
             d["isPairingReset"] = False
-            d["activePairingProtocol"] = "rppairing"
+            d["activePairingProtocol"] = "lockdown" if own else "rppairing"
             xml = plistlib.dumps(d, fmt=plistlib.FMT_XML)
             afc.write_file(prefs, _Bytes(xml), len(xml))
     finally:
@@ -947,8 +1008,11 @@ def signed_path():
     return state.path("signed.ipa")
 
 
-def install_signed(session, signed, entry, status):
-    """Installs the signed IPA, removes it, and remembers the app."""
+def install_signed(session, signed, entry, status, profiles=()):
+    """Installs the signed IPA, removes it, and remembers the app. `profiles`:
+    those the app has none of itself (Remove Provisioning Profile)."""
+    for profile in profiles:
+        services.install_profile(session, profile)
     try:
         services.install(session, signed, status)
     finally:

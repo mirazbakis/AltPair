@@ -13,6 +13,7 @@
 length + XML plist, opened with the RSDCheckin exchange. On top: AFC,
 installation_proxy, house_arrest, misagent, heartbeat and lockdown GetValue."""
 
+import io
 import os
 import plistlib
 import struct
@@ -58,8 +59,8 @@ class ServiceConn:
     def close(self):
         self.conn.close()
 
-    def send(self, value):
-        body = plistlib.dumps(value, fmt=plistlib.FMT_XML)
+    def send(self, value, binary=False):
+        body = plistlib.dumps(value, fmt=plistlib.FMT_BINARY if binary else plistlib.FMT_XML)
         self.conn.write_all(struct.pack(">I", len(body)) + body)
 
     def recv(self, timeout=60):
@@ -120,7 +121,7 @@ def developer_mode(session):
 
 AFC_MAGIC = b"CFA6LPAA"
 OP_STATUS, OP_DATA, OP_READ_DIR, OP_REMOVE, OP_MKDIR = 0x01, 0x02, 0x03, 0x08, 0x09
-OP_FILE_INFO = 0x0A
+OP_FILE_INFO, OP_DEVICE_INFO, OP_LINK = 0x0A, 0x0B, 0x1C
 OP_OPEN, OP_OPEN_RESULT, OP_READ, OP_WRITE, OP_CLOSE = 0x0D, 0x0E, 0x0F, 0x10, 0x14
 READ, WRITE_TRUNCATE = 1, 3
 
@@ -172,6 +173,15 @@ class Afc:
     def info(self, path):
         """What the device says of a file: st_ifmt, st_size…"""
         words = self._op(OP_FILE_INFO, self._path(path)).decode("utf-8", "replace").split("\0")
+        return dict(zip(words[::2], words[1::2]))
+
+    def link(self, target, path):
+        """Makes `path` a symbolic link to `target`."""
+        self._op(OP_LINK, struct.pack("<Q", 2) + self._path(target) + self._path(path))
+
+    def device_info(self):
+        """FSTotalBytes, FSFreeBytes…"""
+        words = self._op(OP_DEVICE_INFO, b"").decode("utf-8", "replace").split("\0")
         return dict(zip(words[::2], words[1::2]))
 
     def copy_file(self, path, out):
@@ -316,13 +326,34 @@ def install_profile(session, profile):
         raise ServiceError("the device refused the profile (status %r)" % (status,))
 
 
-def installed_apps(session):
-    """User apps: bundle id, names, version, signer."""
+def _misagent(session, request):
+    s = ServiceConn.open(session, MISAGENT)
+    try:
+        reply = s.request(request)
+    finally:
+        s.close()
+    if reply.get("Status") != 0:
+        raise ServiceError("the iPhone refused that (status %r)" % (reply.get("Status"),))
+    return reply
+
+
+def profiles(session):
+    """The provisioning profiles on the iPhone, as they are."""
+    found = _misagent(session, {"MessageType": "CopyAll", "ProfileType": "Provisioning"}).get("Payload")
+    return [bytes(p) for p in found if isinstance(p, bytes)] if isinstance(found, list) else []
+
+
+def remove_profile(session, uuid):
+    _misagent(session, {"MessageType": "Remove", "ProfileID": uuid, "ProfileType": "Provisioning"})
+
+
+def installed_apps(session, more=()):
+    """User apps: bundle id, names, version, signer, and the attributes `more`."""
     s = ServiceConn.open(session, INSTALL)
     try:
         s.send({"Command": "Browse", "ClientOptions": {"ApplicationType": "User", "ReturnAttributes": [
             "CFBundleIdentifier", "CFBundleDisplayName", "CFBundleName", "CFBundleShortVersionString",
-            "CFBundleVersion", "SignerIdentity", "ProfileValidated", "Path"]}})
+            "CFBundleVersion", "SignerIdentity", "ProfileValidated", "Path", *more]}})
         apps = []
         while True:
             reply = s.recv()
@@ -351,3 +382,38 @@ def app_container(session, bundle_id, documents_only):
         s.close()
         raise
     return Afc(s)
+
+
+def _folders(afc, path):
+    current = ""
+    for part in [p for p in path.rsplit("/", 1)[0].split("/") if p]:
+        current += "/" + part
+        try:
+            afc.mkdir(current)
+        except ServiceError:
+            pass
+
+
+def place(session, bundle_id, path, data):
+    """Writes one file into an app's container."""
+    afc = app_container(session, bundle_id, False)
+    try:
+        _folders(afc, path)
+        afc.write_file(path, io.BytesIO(data), len(data))
+    finally:
+        afc.close()
+
+
+def merge_plist(session, bundle_id, path, values):
+    """Sets keys of a property list in an app's container and keeps the rest."""
+    afc = app_container(session, bundle_id, False)
+    try:
+        try:
+            found = plistlib.loads(afc.read_file(path, 8 << 20))
+        except (ServiceError, ValueError, plistlib.InvalidFileException):
+            found = {}
+        data = plistlib.dumps(dict(found if isinstance(found, dict) else {}, **values), fmt=plistlib.FMT_BINARY)
+        _folders(afc, path)
+        afc.write_file(path, io.BytesIO(data), len(data))
+    finally:
+        afc.close()

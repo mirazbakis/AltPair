@@ -15,14 +15,14 @@ import sys
 import threading
 import time
 
-from . import __version__, ashell, install, settings_icons, state, tunnel, vpn, web
+from . import __version__, ashell, commands, install, settings_icons, state, tunnel, vpn, web
 from .log import line as log
 
 PACKAGE_URLS = (
     "https://github.com/mirazbakis/AltPair/releases/latest/download/altpair.zip",
     "https://altload.org/altpair/altpair.zip",
 )
-INSTALL_SCRIPT_URL = "https://raw.githubusercontent.com/mirazbakis/AltPair/main/install.sh"
+INSTALL_SCRIPT_URL = "https://raw.githubusercontent.com/mirazbakis/AltPair/beta/install.sh"
 
 
 def _parser():
@@ -42,8 +42,8 @@ def _parser():
     parser.add_argument("--verbose", "-v", action="store_true", help="show diagnostic details")
     parser.add_argument("--mock", action="store_true", help="run the local interface with mocked device state")
     parser.add_argument("--version", "-V", action="version", version="altpair " + __version__)
-    commands = parser.add_subparsers(dest="command")
-    commands.add_parser("update", help="download and verify the latest altpair release")
+    commands.add_arguments(parser)
+    parser.add_subparsers(dest="command").add_parser("update", help="download and verify the latest altpair release")
     return parser
 
 
@@ -52,7 +52,8 @@ def _doctor():
         ("a-Shell or a-Shell mini", ashell.is_ashell()),
         ("WireGuard protocol self-test", not tunnel.self_test()),
         ("Tunnel handshake self-test", not tunnel.handshake_self_test()),
-        ("Pairing record", os.path.isfile(state.path("pairing.plist"))),
+        ("Pairing record", os.path.isfile(state.path("pairing.plist"))
+         or os.path.isfile(state.path("lockdown.plist"))),
         ("cryptography package", importlib.util.find_spec("cryptography") is not None),
     ]
     for label, good in checks:
@@ -181,8 +182,9 @@ def _headless(args):
     from .jobs import Jobs, JobError
     signin = SignInController(page_state, team_id=args.team or "", choose_team=args.choose_team)
     jobs = Jobs(page_state, signin)
+    jobs.pause_vpn = args.pause_vpn
 
-    def ask(title, message, options):
+    def ask(title, message, options, until=None, field=False):
         print("%s: %s" % (title, message))
         for n, o in enumerate(options, 1):
             print("  %d. %s" % (n, o))
@@ -253,13 +255,19 @@ def main(argv=None):
         return 2
     if args.doctor:
         return _doctor()
+    named = commands.wanted(args)
+    if named and not args.mock:
+        if not ashell.is_ashell():
+            print("altpair runs inside a-Shell or a-Shell mini on your iPhone or iPad.", file=sys.stderr)
+            return 1
+        return commands.main(named, args)
     if args.app or args.refresh:
         if not ashell.is_ashell():
             print("altpair runs inside a-Shell or a-Shell mini on your iPhone or iPad.", file=sys.stderr)
             return 1
         return _headless(args)
     if args.pause_vpn:
-        print("--pause-vpn isn't in this version yet.", file=sys.stderr)
+        print("--pause-vpn goes with --app.", file=sys.stderr)
         return 2
     if args.terminal:
         if not ashell.is_ashell():

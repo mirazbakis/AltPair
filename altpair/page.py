@@ -102,9 +102,15 @@ button.row:active,a.row:active{background:var(--cell-hi)}
 .hero p{color:var(--dim);font-size:15px;line-height:20px;margin:3px 0 0}
 .btn{display:flex;align-items:center;justify-content:center;gap:8px;margin:0 var(--side);width:calc(100% - 2*var(--side));min-height:50px;border-radius:12px;font-size:17px;font-weight:600;background:var(--cell);color:var(--accent);text-align:center}
 .btn.primary{background:var(--accent);color:#fff}
-.btn.primary:active{background:#3a78dd}
+.btn.primary:active{filter:brightness(.85)}
+.colors{display:flex;flex-wrap:wrap;gap:12px;padding:14px 16px}
+.colors button{width:44px;height:44px;border-radius:50%;display:grid;place-items:center}
+.colors .check{stroke:#fff}
+input[type=color]{width:44px;height:30px;border:0;background:none;padding:0}
+textarea.field{height:auto;min-height:90px;padding:12px 0;font:inherit;color:inherit;resize:none}
 .btn[disabled]{opacity:.4}
 .btn+.btn,.btn+.group,.group+.btn{margin-top:12px}
+#pair-own+.group,#pair-old+.group{margin-top:12px}
 .foot+.group,.foot+.btn{margin-top:28px}
 .switch{flex:none;width:51px;height:31px;border-radius:16px;background:rgba(120,120,128,.36);position:relative;transition:background .2s}
 .switch:after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.25),0 1px 1px rgba(0,0,0,.16);transition:transform .2s}
@@ -125,6 +131,23 @@ button.row:active,a.row:active{background:var(--cell-hi)}
 .bar span{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
 .check{width:16px;height:16px;stroke:var(--accent);fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .report{margin:0;padding:12px 16px;font:12px/16px ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;-webkit-user-select:text;user-select:text}
+.map+.group{margin-top:12px}
+.map{position:relative;height:320px;margin:0 var(--side);border-radius:14px;overflow:hidden;background:#1b1d22;touch-action:none;-webkit-user-select:none;user-select:none}
+#lo-tiles{position:absolute;inset:0;filter:invert(1) hue-rotate(180deg) brightness(.92) contrast(.9)}
+#lo-tiles img{position:absolute;left:0;top:0;width:256px;height:256px;pointer-events:none}
+#lo-line{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#lo-line polyline{fill:none;stroke:var(--accent);stroke-width:4;stroke-linejoin:round;stroke-linecap:round}
+#lo-pins{position:absolute;inset:0;pointer-events:none}
+#lo-pins i{position:absolute;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.6);background:var(--accent)}
+#lo-pins .me{background:var(--ok)}#lo-pins .stop{background:#e08a2e;width:22px;height:22px;margin:-11px 0 0 -11px;border-width:2px;color:#fff;font:600 12px/18px -apple-system,sans-serif;text-align:center}
+.map .zoom{position:absolute;right:10px;top:10px;display:grid;gap:8px}
+.map .zoom button{width:44px;height:44px;border-radius:12px;background:rgba(30,31,36,.92);font-size:24px;text-align:center}
+.map .credit{position:absolute;left:8px;bottom:6px;font-size:11px;color:#fff;background:rgba(0,0,0,.55);border-radius:5px;padding:1px 6px}
+input[type=range]{min-width:0;accent-color:var(--accent)}
+.row .name.text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:15px;line-height:20px}
+.shots{display:flex;gap:10px;overflow-x:auto;padding:16px var(--side) 0}
+.shots:empty{display:none}
+.shots img{height:360px;min-width:120px;border-radius:14px;background:var(--cell);flex:none}
 .err{color:var(--bad);font-size:13px;line-height:18px;padding:8px calc(var(--side) + 16px) 0;margin:0}
 .dim{color:var(--dim)}
 .backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s;z-index:20}
@@ -196,11 +219,14 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <button class="row ic" data-go="sources"><span class="ico" data-ic="sources"></span><span class="grow name">Sources</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
     <div class="group">
+      <button class="row ic" data-go="health"><span class="ico" data-ic="connection"></span><span class="grow name">Fix My Connection</span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="vpn"><span class="ico" data-ic="vpn"></span><span class="grow name">VPN</span><span class="value" id="set-vpn"></span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="pairing"><span class="ico" data-ic="paired-devices"></span><span class="grow name">Pairing</span><span class="value" id="set-pair"></span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="devmode"><span class="ico" data-ic="developer-tools"></span><span class="grow name">Developer Mode</span><span class="value" id="set-dev"></span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="anisette"><span class="ico" data-ic="secure-element"></span><span class="grow name">Anisette</span><span class="value" id="set-anisette"></span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
     <div class="group">
+      <button class="row ic" data-go="tools"><span class="ico" data-ic="jit"></span><span class="grow name">Tools</span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="crashes"><span class="ico" data-ic="crash-reports"></span><span class="grow name">Crash Reports</span><svg class="chev"><use href="#chev"/></svg></button>
       <button class="row ic" data-go="history"><span class="ico" data-ic="history"></span><span class="grow name">History</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
@@ -215,6 +241,12 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <button class="row link" data-action="update.check">Check Now</button>
     </div>
     <p class="foot" id="update-note"></p>
+    <div class="group">
+      <button class="row ic" data-go="installing"><span class="ico" data-ic="app-installation"></span><span class="grow name">Installing</span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="appearance"><span class="ico" data-ic="appearance"></span><span class="grow name">Appearance</span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="settings-backup"><span class="ico" data-ic="backup"></span><span class="grow name">Backup &amp; Restore</span><svg class="chev"><use href="#chev"/></svg></button>
+      <button class="row ic" data-go="logs"><span class="ico" data-ic="crash-reports"></span><span class="grow name">Logs</span><svg class="chev"><use href="#chev"/></svg></button>
+    </div>
     <div class="group">
       <div class="row"><span class="grow name">Language</span><select class="lang" data-lang aria-label="Language"></select></div>
     </div>
@@ -262,10 +294,12 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   <div class="nav"><button class="back" data-back><svg viewBox="0 0 12 21"><path d="M10.5 1.5L2 10.5l8.5 9"/></svg><span class="bt"></span></button><span class="navtitle">My Apps</span><span></span></div>
   <div class="col">
     <h1 class="large">My Apps</h1>
+    <div class="group" id="apps-tools"><div class="row"><input class="field" id="ap-words" type="search" placeholder="Search" autocapitalize="none" autocorrect="off" aria-label="Search"></div>
+      <div class="row"><span class="grow name">Sort</span><select class="lang" id="ap-sort" aria-label="Sort"><option value="expires">Expires First</option><option value="name">Name</option><option value="newest">Newest</option></select></div></div>
     <div class="group" id="apps-list"></div>
     <div class="group" id="apps-none"><div class="row tall"><div class="grow"><span class="name wrap">No apps yet</span><span class="sub wrap">Apps you install with altpair show here, with the days they have left.</span></div></div>
       <button class="row center link" data-go="install">Install an App</button></div>
-    <div id="apps-refresh"><div class="group"><button class="row center link" id="refresh-all">Refresh All</button></div></div>
+    <div id="apps-refresh"><div class="group"><button class="row center link" id="refresh-all">Refresh All</button><button class="row center link" id="update-all" data-run="apps.update-all" hidden>Update All</button></div></div>
     <p class="foot">Free Apple IDs: apps last 7 days. Refresh every few days, or run altpair --refresh from a Shortcut with a-Shell's Execute Command.</p>
   </div>
 </section>
@@ -275,9 +309,10 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   <div class="col">
     <div class="hero"><span class="big" id="as-icon"></span><h2 id="as-name"></h2><p id="as-detail"></p></div>
     <div class="group" id="as-updates" hidden><button class="row center link" id="as-update"><span id="as-update-text">Update</span></button><button class="row center" id="as-skip">Skip This Update</button></div>
-    <div class="group"><button class="row center link" id="as-jit">Open with JIT</button></div>
+    <div class="group" id="as-opens"><button class="row center link" id="as-open">Open</button><button class="row center link" id="as-jit">Open with JIT</button></div>
+    <div class="group"><div class="row"><input class="field" id="as-note-text" maxlength="200" placeholder="Add a Note…" aria-label="Add a Note…"><button class="link" style="min-height:44px" id="as-note-save">Save</button></div></div>
     <div class="group"><button class="row center link" id="as-backup">Back Up Its Data</button><button class="row center link" data-file="restore"><span id="as-restore">Restore a Backup</span></button></div>
-    <div class="group"><button class="row center link" id="as-refresh">Refresh</button><button class="row center danger" id="as-remove">Remove from This iPhone</button></div>
+    <div class="group"><button class="row center link" id="as-refresh">Refresh</button><button class="row center link" id="as-back" hidden>Put Data Back</button><button class="row center link" id="as-off">Deactivate</button><button class="row center danger" id="as-remove">Remove from This iPhone</button></div>
     <p class="foot" id="as-note">Removing an app also removes its data.</p>
   </div>
 </section>
@@ -309,6 +344,13 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <div class="group"><button class="row center danger" id="si-out">Sign Out</button></div>
     </div>
     <p class="err" id="si-error" aria-live="polite"></p>
+    <div class="group" id="si-cancel-box" hidden><button class="row center link" id="si-cancel">Cancel</button></div>
+    <div id="si-accounts" hidden>
+      <p class="head">Apple IDs</p>
+      <div class="group" id="si-list"></div>
+      <div class="group" id="si-add-box"><button class="row center link" id="si-add">Add Apple ID</button></div>
+      <p class="foot">The checked Apple ID is used by default. Each app keeps the one that signed it.</p>
+    </div>
   </div>
 </section>
 
@@ -328,6 +370,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <button class="row link" data-action="open.wireguard">Open WireGuard</button>
     </div>
     <p class="foot">Pairing needs Wi-Fi, not the VPN. You can pair first and turn the VPN on later.</p>
+    <p class="foot">On mobile data (beta), altpair asks you to turn on Airplane Mode while it connects.</p>
   </div>
 </section>
 
@@ -335,6 +378,7 @@ button.row:active,a.row:active{background:var(--cell-hi)}
   <div class="nav"><button class="back" data-back><svg viewBox="0 0 12 21"><path d="M10.5 1.5L2 10.5l8.5 9"/></svg><span class="bt"></span></button><span class="navtitle">Pairing</span><span></span></div>
   <div class="col">
     <h1 class="large">Pairing</h1>
+    <div id="pair-own">
     <div class="group codebox"><p class="code" id="pair-code" aria-live="polite">--- ---</p><div class="status" id="pair-status"><span class="state" id="pair-dot"></span><span id="pair-message">Not paired yet.</span></div></div>
     <p class="foot" id="pair-attempt" style="text-align:center"></p>
     <p class="head">Steps</p>
@@ -347,7 +391,10 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <div style="height:28px"></div>
     <button class="btn primary" id="pair-start">Start Pairing</button>
     <button class="btn" id="pair-settings">Open Settings</button>
-    <div class="group"><button class="row link" data-action="pairing.export">Export Pairing File</button></div>
+    </div>
+    <p class="intro" id="pair-old" hidden>This iOS can't pair by itself: that needs iOS 27. Import a pairing file made with a computer.</p>
+    <div class="group"><button class="row link" data-file="pairing"><span class="grow name" id="pair-import">Import Pairing File</span></button><button class="row link" data-action="pairing.export">Export Pairing File</button></div>
+    <p class="foot">A pairing file made with a computer (a .plist or .mobiledevicepairing). With a lockdown record in it, altpair connects with no VPN on Wi-Fi or Personal Hotspot.</p>
   </div>
 </section>
 
@@ -357,8 +404,8 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <h1 class="large">Developer Mode</h1>
     <p class="intro">Apps signed by a free Apple ID need Developer Mode to open.</p>
     <div class="group"><div class="row"><span class="state" id="dev-dot"></span><span class="grow name">Status</span><span class="value" id="dev-value"></span></div></div>
-    <div class="group"><button class="row link" data-action="open.developer-mode">Open Settings</button></div>
-    <p class="foot">Go to Privacy &amp; Security, then Developer Mode. Turn it on and restart the iPhone. altpair can read the status once the iPhone is paired and the VPN is on.</p>
+    <div class="group"><button class="row link" data-action="open.developer-mode">Open Settings</button><button class="row link" data-run="devmode.show">Show the Switch in iOS Settings</button><button class="row link" data-run="devmode.on" data-ask="Turn on Developer Mode? This iPhone restarts.">Turn On and Restart</button></div>
+    <p class="foot">Go to Privacy &amp; Security, then Developer Mode. Turn it on and restart the iPhone. iOS refuses to turn it on from here when you have a passcode. altpair can read the status once the iPhone is paired and the VPN is on.</p>
   </div>
 </section>
 
@@ -369,6 +416,10 @@ button.row:active,a.row:active{background:var(--cell-hi)}
     <p class="intro">Development certificates on your Apple ID. A free one can have two.</p>
     <div class="group" id="certs-list"><div class="row dim">Loading</div></div>
     <div class="group"><button class="row link" data-action="cert.export">Export the Signing Certificate</button></div>
+    <div class="group"><button class="row link" data-file="cert-import"><span class="grow name" id="cert-import">Import Certificate or Key</span></button>
+      <div class="row" id="cert-password-row" hidden><input class="field" id="cert-password" type="password" placeholder="Password of the .p12" autocomplete="off" aria-label="Password of the .p12"></div>
+      <button class="row center link" id="cert-import-go" hidden>Import</button></div>
+    <p class="foot">Sign with the certificate altpair made on another device with this Apple ID, instead of revoking it. Export it there and import the .p12 here.</p>
   </div>
 </section>
 
@@ -382,6 +433,9 @@ button.row:active,a.row:active{background:var(--cell-hi)}
       <a class="row" href="./license" target="_blank" rel="noreferrer"><span class="grow"><span class="name">Licence</span><span class="sub">GNU AGPL v3 or later</span></span><svg class="chev"><use href="#chev"/></svg></a>
       <a class="row" href="./notices" target="_blank" rel="noreferrer"><span class="grow"><span class="name">Credits</span><span class="sub">BariStore and the others</span></span><svg class="chev"><use href="#chev"/></svg></a>
       <a class="row" href="https://github.com/mirazbakis/AltPair" target="_blank" rel="noreferrer"><span class="grow name">Source Code</span><svg class="chev"><use href="#chev"/></svg></a>
+      <a class="row" href="https://github.com/mirazbakis/AltPair/releases" target="_blank" rel="noreferrer"><span class="grow name">Release Notes</span><svg class="chev"><use href="#chev"/></svg></a>
+      <a class="row" href="https://altload.org/altpair/" target="_blank" rel="noreferrer"><span class="grow name">Website</span><svg class="chev"><use href="#chev"/></svg></a>
+      <button class="row" data-go="logs"><span class="grow name">Report a Problem</span><svg class="chev"><use href="#chev"/></svg></button>
     </div>
     <p class="foot" style="text-align:center">Created by Miraz Bakis</p>
   </div>
@@ -394,7 +448,7 @@ __SCREENS__
   <h2 id="job-title">Installing</h2><p class="msg" id="job-message">Starting</p>
   <div class="bar"><span id="job-bar"></span></div>
   <div class="group steps" id="job-steps" style="margin-top:14px"></div>
-  <div id="job-question" hidden><div class="group" style="margin-top:14px"><div class="row tall"><div class="grow"><span class="name wrap" id="job-q-title"></span><span class="sub wrap" id="job-q-text"></span></div></div><span id="job-q-options"></span></div></div>
+  <div id="job-question" hidden><div class="group" style="margin-top:14px"><div class="row tall"><div class="grow"><span class="name wrap" id="job-q-title"></span><span class="sub wrap" id="job-q-text"></span></div></div><div class="group" id="job-code-box" style="margin-top:12px" hidden><div class="row"><input class="field otp" id="job-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------" aria-label="Verification code"><button class="link" style="min-height:44px" id="job-code-go">Continue</button></div></div><span id="job-q-options"></span></div></div>
   <div id="job-end" hidden><p class="msg" id="job-result" style="margin-top:14px"></p>
     <div class="group" id="job-trust" hidden style="margin-top:14px"><div class="row tall"><div class="grow"><span class="name">One more step</span><span class="sub wrap">Open Settings, General, VPN &amp; Device Management, tap your Apple ID and tap Trust. Then open the app.</span></div></div></div>
     <button class="btn" id="job-retry" hidden style="margin-top:16px">Try Again</button>
@@ -416,7 +470,7 @@ __SCREENS__
   const CHEV = '<svg class="chev"><use href="#chev"/></svg>';
   const CHECK = '<svg class="check" viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.5 7.5-8.5"/></svg>';
   let state = null, stack = ["settings"], choice = localStorage.getItem("altpair.app") || "altload";
-  let guideIndex = 0, openSheet = null, lastJobDone = null, sheetApp = null, lastNotice = 0;
+  let guideIndex = 0, openSheet = null, lastJobDone = null, sheetApp = null, lastNotice = 0, addingAccount = false;
   let sysIcons = {}, iconTries = 0;
   const sigs = {};
   // The texts are written in English and looked up here, whole or as a pattern with {0}.
@@ -493,7 +547,14 @@ __SCREENS__
     "sources": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linejoin="round"><path d="M15 7l8 4-8 4-8-4z"/><path d="M7 15l8 4 8-4M7 19l8 4 8-4" stroke-linecap="round"/></g>'],
     "crash-reports": ["gray", '<path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6 16h4l2.500-7 4.500 13 2.500-6H24"/>'],
     "history": ["gray", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="15" cy="15" r="8"/><path d="M15 10.500V15l3 2"/></g>'],
+    "jit": ["green", '<path d="M16.500 5.500l-8 11h6l-1.500 8 8.500-11.500h-6z" fill="#fff"/>'],
+    "location": ["blue", '<path d="M23 7L7.500 13.700l6.600 2.200 2.200 6.600z" fill="#fff"/>'],
+    "other": ["green", '<g fill="none" stroke="#fff" stroke-width="1.900" stroke-linejoin="round"><rect x="7" y="6" width="9" height="17" rx="2.200"/><path d="M19 9.500h1.500A2.200 2.200 0 0 1 22.700 11.700v9.100a2.200 2.200 0 0 1-2.200 2.200H19"/></g>'],
+    "connection": ["green", '<path d="M8 15.500l4.600 4.600L22.500 10" fill="none" stroke="#fff" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/>'],
+    "appearance": ["blue", '<circle cx="15" cy="15" r="8" fill="none" stroke="#fff" stroke-width="1.900"/><path d="M15 7a8 8 0 0 1 0 16z" fill="#fff"/>'],
+    "backup": ["gray", '<g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18.500V8M11 12l4-4 4 4M8 18v4h14v-4"/></g>'],
     "portal": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M11 10l-5 5 5 5M19 10l5 5-5 5"/></g>'],
+    "secure-element": ["blue", '<g fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round"><rect x="7" y="7" width="16" height="6.5" rx="2"/><rect x="7" y="16.500" width="16" height="6.5" rx="2"/><path d="M10.500 10.200h.1M10.500 19.700h.1"/></g>'],
     "iphone-on-iphone": ["gray", '<g fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"><rect x="9.500" y="5.500" width="11" height="19" rx="2.800"/><path d="M13.500 21.500h3"/></g>']};
   function svgIcon(name) {
     const g = GLYPHS[name] || GLYPHS["iphone-on-iphone"];
@@ -502,6 +563,7 @@ __SCREENS__
   function icon(name) { return sysIcons[name] ? '<img src="' + sysIcons[name] + '" alt="">' : svgIcon(name); }
   const NEUTRAL = '<svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" fill="url(#g-gray)"/><g fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"><rect x="11" y="11" width="7.500" height="7.500" rx="1.800"/><rect x="21.500" y="11" width="7.500" height="7.500" rx="1.800"/><rect x="11" y="21.500" width="7.500" height="7.500" rx="1.800"/><rect x="21.500" y="21.500" width="7.500" height="7.500" rx="1.800"/></g></svg>';
   function appIcon(nameOrKey) {
+    if (state && state.options.simple_icons) return NEUTRAL;
     const n = String(nameOrKey || "").toLowerCase().replace(/[^a-z]/g, "");
     const hit = ["altload","altstore","sidestore","livecontainer","husk","utm","melonx","madeira"].find(k => n.indexOf(k) >= 0);
     if (!hit) return NEUTRAL;
@@ -552,8 +614,10 @@ __SCREENS__
     {icon:"i-person", title:"Sign in with your Apple ID", copy:"It signs the apps you install. A free Apple ID works. Your password goes only to Apple.", extra:""}];
   function drawGuide() {
     const g = guide[guideIndex];
+    // Below iOS 27 the iPhone can't pair by itself.
+    const old = guideIndex === 1 && state && state.ios > 0 && state.ios < 27;
     $("guide-icon").innerHTML = '<use href="#' + g.icon + '"/>';
-    setText("guide-title", g.title); setText("guide-copy", g.copy); $("guide-extra").innerHTML = g.extra; trAll($("guide-extra"));
+    setText("guide-title", g.title); setText("guide-copy", old ? "Import a pairing file made with a computer, in Settings › Pairing. You do this once." : g.copy); $("guide-extra").innerHTML = g.extra; trAll($("guide-extra"));
     [...$("guide-dots").children].forEach((d, i) => d.classList.toggle("on", i === guideIndex));
     setText("guide-next", guideIndex === 2 ? "Get Started" : "Continue");
   }
@@ -565,6 +629,7 @@ __SCREENS__
   const dot = (id, cls) => { $(id).className = "state" + (cls ? " " + cls : ""); };
 
   const VPN = {
+    direct: ["Not needed", "ok", "altpair connects with your pairing file on Wi-Fi or Personal Hotspot. The VPN is the backup."],
     checking: ["Checking", "", "altpair is looking for the VPN."],
     connected: ["Connected", "ok", "The VPN reaches altpair."],
     off: ["Not connected", "bad", "Turn on LocalDevVPN, or turn on the AltLoad tunnel in WireGuard."],
@@ -574,10 +639,11 @@ __SCREENS__
     const s = state;
     const pairOk = s.ready.pairing, dev = s.developer_mode, acct = s.account.signed_in;
     const vstate = (s.vpn && s.vpn.status) || "checking";
-    const vpn = VPN[s.ready.tunnel ? "connected" : vstate] || VPN.checking, vpnOk = s.ready.tunnel;
+    const vpn = VPN[s.direct && vstate !== "connected" ? "direct" : s.ready.tunnel ? "connected" : vstate] || VPN.checking, vpnOk = s.ready.tunnel;
+    $("pair-own").hidden = s.ios > 0 && s.ios < 27; $("pair-old").hidden = !$("pair-own").hidden;
     const email = s.account.email || "Signed in";
     setText("set-account-name", acct ? email : "Apple ID");
-    setText("set-account-sub", acct ? (s.signin && s.signin.team_name ? "Team: " + s.signin.team_name : "Signed in") : "Sign in to install apps");
+    setText("set-account-sub", !acct ? "Sign in to install apps" : s.accounts.length > 1 ? s.accounts.length + " Apple IDs saved" : s.signin && s.signin.team_name ? "Team: " + s.signin.team_name : "Signed in");
     setHTML("set-avatar", icon("account"));
     setText("set-vpn", vpn[0]); setText("set-pair", pairOk ? "Paired" : "Not paired");
     setText("set-dev", dev === true ? "On" : dev === false ? "Off" : "");
@@ -596,7 +662,8 @@ __SCREENS__
     setText("hero-name", app.name); setText("pick-name", app.name); setText("pick-about", app.about || "");
     setHTML("pick-icon", appIcon(app.key));
     setText("install-label", "Install " + app.name);
-    $("install-button").disabled = !ready || busy;
+    const pairFirst = !pairOk && !busy; if (pairFirst) setText("install-label", "Pair This iPhone");
+    $("install-button").disabled = !pairFirst && (!ready || busy);
     setText("hero-status", busy ? s.job.message : ready ? "Ready to install" : "Not ready yet");
     setText("install-note", ready ? (s.sign_in_apps && /altstore|sidestore|livecontainer/.test(app.key) ? app.name + " will be signed in with your Apple ID." : "") : "Still needed: " + list(missing) + ".");
     setText("set-install", ready ? "" : "Setup needed");
@@ -607,7 +674,7 @@ __SCREENS__
     dot("vpn-dot", vpnOk ? "ok" : vstate === "checking" ? "wait" : "bad");
     setText("vpn-name", vpn[0]); setText("vpn-sub", vpn[2]);
     dot("dev-dot", dev === true ? "ok" : dev === false ? "bad" : ""); setText("dev-value", dev === true ? "On" : dev === false ? "Off" : "Not checked");
-    renderCatalog(); renderApps(); renderSignin(); renderPairing(); renderJob(); renderCerts(); renderCustom(); loadLists(); paintIcons();
+    renderCatalog(); renderApps(); renderSignin(); renderPairing(); renderJob(); renderCerts(); renderCustom(); renderAnisette(); renderJit(); renderLocation(); renderOther(); renderMore(); setText("set-location", s.location && s.location.on ? "On" : ""); loadLists(); paintIcons();
     document.querySelectorAll("[data-logo]").forEach(e => { if (!e.getAttribute("src")) e.src = ASSETS.logo; });
     if (s.notice && s.notice.at !== lastNotice) { lastNotice = s.notice.at; toast(s.notice.text); }
   }
@@ -615,22 +682,31 @@ __SCREENS__
     setHTML("catalog", (state.catalog || []).map(a => '<button class="row ic tall" data-pick="' + esc(a.key) + '" style="--inset:68px"><span class="app">' + appIcon(a.key) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub">' + esc(a.about) + '</span></div>' + (a.key === choice ? CHECK : '') + '</button>').join(""));
   }
   function renderApps() {
-    const apps = state.apps || [];
-    $("apps-none").hidden = apps.length > 0; $("apps-list").hidden = apps.length === 0; $("apps-refresh").hidden = apps.length === 0;
+    const all = state.apps || [], words = $("ap-words").value.trim().toLowerCase();
+    const apps = all.filter(a => !words || (a.name + " " + a.bundle_id + " " + a.note).toLowerCase().includes(words)).sort((a, b) => appSort === "name" ? a.name.localeCompare(b.name) : appSort === "newest" ? 0 : (a.expires || 1e12) - (b.expires || 1e12));
+    if (appSort === "newest") apps.reverse();
+    $("apps-tools").hidden = all.length < 6 && !words; $("update-all").hidden = all.filter(a => updateOf(a.bundle_id)).length < 2;
+    $("apps-none").hidden = all.length > 0; $("apps-list").hidden = apps.length === 0; $("apps-refresh").hidden = all.length === 0;
     setHTML("apps-list", apps.map(a => {
-      const left = daysLeft(a.expires), warn = endsSoon(a.expires);
-      return '<button class="row tall" data-app="' + esc(a.bundle_id) + '" style="--inset:68px"><span class="app">' + appIcon(a.name) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub" style="' + (warn ? 'color:var(--bad)' : '') + '">' + esc((a.version ? a.version + " · " : "") + left) + '</span></div>' + (updateOf(a.bundle_id) ? '<span class="link">Update</span>' : '') + CHEV + '</button>';
+      const left = a.deactivated ? tr("Deactivated") : daysLeft(a.expires), warn = !a.deactivated && endsSoon(a.expires);
+      return '<button class="row tall" data-app="' + esc(a.bundle_id) + '" style="--inset:68px"><span class="app">' + appIcon(a.name) + '</span><div class="grow"><span class="name">' + esc(a.name) + '</span><span class="sub" style="' + (warn ? 'color:var(--bad)' : '') + '">' + esc((a.version ? a.version + " · " : "") + left) + '</span>' + (a.note ? '<span class="sub" data-keep>' + esc(a.note) + '</span>' : "") + '</div>' + (updateOf(a.bundle_id) ? '<span class="link">Update</span>' : '') + CHEV + '</button>';
     }).join(""));
     if (currentScreen() === "app" && sheetApp) {
-      const a = apps.find(x => x.bundle_id === sheetApp.bundle_id);
-      if (a) { sheetApp = a; const to = updateOf(a.bundle_id); $("as-updates").hidden = !to; if (to) setText("as-update-text", "Update to " + to); $("as-refresh").hidden = !!a.signer; setText("as-note", a.signer ? "It is signed with your own certificate, so it can't be refreshed here." : "Removing an app also removes its data."); setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); }
+      const a = all.find(x => x.bundle_id === sheetApp.bundle_id);
+      if (a) { const off = a.deactivated; $("as-opens").hidden = off; $("as-back").hidden = !a.waiting; $("as-off").hidden = !off && (!a.has_ipa || !!a.signer); setText("as-off", off ? "Activate" : "Deactivate"); if (document.activeElement !== $("as-note-text") && !$("as-note-text").dataset.typed) $("as-note-text").value = a.note; }
+      if (a) { sheetApp = a; const to = updateOf(a.bundle_id); $("as-updates").hidden = !to; if (to) setText("as-update-text", "Update to " + to); $("as-refresh").hidden = !!a.signer || a.deactivated; setText("as-note", a.deactivated ? "It frees a slot. altpair keeps its data and puts it back when you activate it." : a.signer ? "It is signed with your own certificate, so it can't be refreshed here." : "Removing an app also removes its data."); setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); }
     }
   }
   function renderSignin() {
     const si = state.signin || {}, st = si.status;
     const on = (id, v) => { $(id).hidden = !v; };
-    on("si-form", st === "signed-out" || st === "error" || !st); on("si-busy", st === "signing-in");
-    on("si-code", st === "verification"); on("si-team", st === "team-choice"); on("si-done", st === "signed-in");
+    const saved = state.accounts || [], idle = st === "signed-in" || st === "signed-out" || st === "error" || !st;
+    const adding = addingAccount && st === "signed-in";
+    on("si-form", adding || st === "signed-out" || st === "error" || !st); on("si-busy", st === "signing-in");
+    on("si-code", st === "verification"); on("si-team", st === "team-choice"); on("si-done", st === "signed-in" && !adding);
+    on("si-cancel-box", adding || (st === "error" && saved.length > 0));
+    on("si-accounts", saved.length > 0 && idle); on("si-add-box", st === "signed-in" && !adding);
+    setHTML("si-list", saved.map(a => '<div class="row"><button class="grow" data-use="' + esc(a.email) + '" aria-pressed="' + a.default + '" style="display:flex;align-items:center;gap:10px;min-height:44px"><span style="width:16px;display:flex;flex:none">' + (a.default ? CHECK : "") + '</span><span class="grow name" data-keep>' + esc(a.email) + '</span></button><button class="danger" style="min-height:44px;padding:0 4px" data-forget="' + esc(a.email) + '">Forget</button></div>').join(""));
     setText("si-error", st === "error" ? si.message : "");
     if (st === "signing-in") setText("si-busy-text", si.message || "Talking to Apple");
     if (st === "verification") {
@@ -661,7 +737,8 @@ __SCREENS__
     pip.update(running ? (p.code || "") : "", tr(p.message || ""), running);
   }
   function renderJob() {
-    const j = state.job;
+    const j = state.job; listen(j);
+    if (j && j.done && j.ok && j.kind === "location") { lastJobDone = j.started; post({action:"job.dismiss"}).catch(() => {}); if (openSheet === "job-sheet") sheet(null); return; }
     if (!j) { if (openSheet === "job-sheet") sheet(null); return; }
     if (openSheet !== "job-sheet" && (!j.done || lastJobDone !== j.started)) sheet("job-sheet");
     setText("job-title", j.title);
@@ -669,13 +746,13 @@ __SCREENS__
     $("job-bar").style.width = (j.done && j.ok ? 100 : j.progress || 0) + "%";
     const at = STAGES.map(x => x[0]).indexOf(j.stage);
     const HOW = {waiting:["", "Waiting"], working:[" wait", "Refreshing"], done:[" ok", "Done"], failed:[" bad", "Not refreshed"], gone:["", "Not on this iPhone"]};
-    setHTML("job-steps", (j.apps || []).length ? j.apps.map(a => '<div class="row"><span class="state' + (HOW[a.state] || HOW.waiting)[0] + '"></span><span class="grow name" data-keep>' + esc(a.name) + '</span><span class="value">' + (HOW[a.state] || HOW.waiting)[1] + '</span></div>').join("") : j.kind === "install" ? STAGES.map(([k, label], i) => {
+    setHTML("job-steps", (j.apps || []).length ? j.apps.map(a => '<div class="row"><span class="state' + (HOW[a.state] || HOW.waiting)[0] + '"></span><span class="grow name" data-keep>' + esc(a.name) + '</span><span class="value">' + (HOW[a.state] || HOW.waiting)[1] + '</span></div>').join("") : /^(install|other)$/.test(j.kind) ? STAGES.map(([k, label], i) => {
       const done = j.done && j.ok || i < at, now = !j.done && i === at;
       return '<div class="row"><span class="state' + (done ? " ok" : now ? " wait" : "") + '"></span><span class="grow name">' + label + '</span></div>';
     }).join("") : "");
-    $("job-steps").hidden = j.kind !== "install" && !(j.apps || []).length;
+    $("job-steps").hidden = !/^(install|other)$/.test(j.kind) && !(j.apps || []).length;
     const q = j.question;
-    $("job-question").hidden = !q;
+    $("job-question").hidden = !q; $("job-code-box").hidden = !(q && q.field);
     if (q) { setText("job-q-title", q.title); setText("job-q-text", q.message); setHTML("job-q-options", q.options.map(o => '<div class="group" style="margin-top:12px"><button class="row center link" data-job-answer="' + esc(o) + '">' + esc(o) + '</button></div>').join("")); }
     $("job-end").hidden = !j.done; $("job-running").hidden = j.done;
     if (j.done) {
@@ -685,7 +762,7 @@ __SCREENS__
     }
   }
   function renderCerts() {
-    if (!state.certificates) return;
+    if (!state.certificates) { setHTML("certs-list", '<div class="row dim">Loading</div>'); return; }
     setHTML("certs-list", state.certificates.length ? state.certificates.map(c => '<div class="row tall"><div class="grow"><span class="name">' + esc(c.name || "Certificate") + (c.current ? ' <span class="dim">(signs now)</span>' : '') + '</span><span class="sub">Until ' + esc(c.expires ? new Date(c.expires * 1000).toLocaleDateString(language) : "?") + '</span></div><button class="danger" style="min-height:44px;padding:0 4px" data-revoke="' + esc(c.serial) + '">Revoke</button></div>').join("") : '<div class="row tall"><div class="grow"><span class="name wrap dim">None yet. One is made with your first install.</span></div></div>');
   }
 
@@ -746,7 +823,7 @@ __TOOLS__
       state = await r.json(); $("stopped").classList.remove("show");
       lastPair = state.pairing.status;
       render();
-      if (lastPair === "paired" && prev && prev !== "paired") toast("Paired.");
+      if (lastPair === "paired" && RUNNING.includes(prev)) toast("Paired.");
     } catch (_) { $("stopped").classList.add("show"); }
   }
   async function loadIcons() {
@@ -789,12 +866,23 @@ __TOOLS__
       }
       if (el.dataset.pick) { choice = el.dataset.pick; localStorage.setItem("altpair.app", choice); back(); render(); return; }
       if (el.id === "ipa-url-go") { const u = $("ipa-url").value.trim(); if (!/^https:\/\//.test(u)) { toast("Paste a link that starts with https://"); return; } await post({action:"app.install-url", url:u, options:chosen()}); return; }
+      if (el.id === "install-button" && !state.ready.pairing) { go("pairing"); return; }
       if (el.id === "install-button") { await post({action:"app.install", key: choice, options:chosen()}); return; }
       if (el.id === "si-go") {
         const email = $("si-email").value.trim(), pw = $("si-password").value;
         if (!email || !pw) { setText("si-error", "Enter your Apple ID and password."); return; }
-        $("si-password").value = ""; await post({action:"account.sign-in", email, password: pw}); return;
+        $("si-password").value = ""; await post({action:"account.sign-in", email, password: pw}); addingAccount = false; return;
       }
+      if (el.id === "si-add") { addingAccount = true; $("si-email").value = $("si-password").value = ""; renderSignin(); $("account").scrollTop = 0; return; }
+      if (el.id === "si-cancel") {
+        addingAccount = false; $("si-password").value = "";
+        const a = state.accounts.find(x => x.default);
+        if (state.signin.status === "error" && a) await post({action:"account.use", email:a.email});
+        else renderSignin();
+        return;
+      }
+      if (el.dataset.use) { addingAccount = false; await post({action:"account.use", email:el.dataset.use}); return; }
+      if (el.dataset.forget) { await post({action:"account.forget", email:el.dataset.forget}); return; }
       if (el.id === "si-otp-go") { const c = $("si-otp").value.trim(); if (!/^\d{6}$/.test(c)) { setText("si-error", "Enter the six digits."); return; } $("si-otp").value = ""; await post({action:"account.answer", answer:c}); return; }
       if (el.dataset.answer) { await post({action:"account.answer", answer: el.dataset.answer}); return; }
       if (el.dataset.team) { await post({action:"account.choose-team", team_id: el.dataset.team}); return; }
@@ -802,7 +890,7 @@ __TOOLS__
       if (el.id === "refresh-all") { await post({action:"apps.refresh", bundle_id:""}); return; }
       if (el.dataset.app) {
         const a = state.apps.find(x => x.bundle_id === el.dataset.app); if (!a) return;
-        sheetApp = a; setText("as-name", a.name); setText("app-navtitle", a.name); setHTML("as-icon", appIcon(a.name));
+        sheetApp = a; $("as-note-text").dataset.typed = ""; setText("as-name", a.name); setText("app-navtitle", a.name); setHTML("as-icon", appIcon(a.name));
         setText("as-detail", (a.version ? a.version + " · " : "") + daysLeft(a.expires)); go("app"); return;
       }
       if (el.id === "as-refresh") { back(); await post({action:"apps.refresh", bundle_id: sheetApp.bundle_id}); return; }
@@ -814,8 +902,8 @@ __TOOLS__
       if (el.id === "job-cancel") { if (confirm(tr("Stop this?"))) await post({action:"job.cancel"}); return; }
       if (el.id === "job-close") {
         // The changes were for that app; the next one starts without them.
-        if (state.job && state.job.ok && state.job.kind === "install" && changes()) { custom = NOTHING(); $("cu-name").value = $("cu-id").value = ""; }
-        lastJobDone = state.job && state.job.started; sheet(null); await post({action:"job.dismiss"}); return; }
+        if (state.job && state.job.ok && state.job.kind === "install" && changes()) resetCustom();
+        lastJobDone = state.job && state.job.started; sheet(null); const kind = state.job && state.job.kind; await post({action:"job.dismiss"}); if (kind === "certificate" && currentScreen() === "certs") await post({action:"cert.list"}); return; }
       if (el.id === "job-retry") { lastJobDone = state.job && state.job.started; const k = state.job.app && state.job.app.key; await post({action:"job.dismiss"}); if (k && k !== "custom") await post({action:"app.install", key:k, options:chosen()}); else sheet(null); return; }
     } catch (err) { toast(err.message || "altpair couldn't do that."); }
     finally { refresh(); }

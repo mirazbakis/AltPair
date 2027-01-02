@@ -83,7 +83,7 @@ class Announcer:
     stopped. Callbacks: on_state(state, text), on_log(text)."""
 
     def __init__(self, data_dir, name="AltLoad", way_ids=ways.DEFAULT, ttl=120, interval=3.0,
-                 on_state=None, on_log=None, net_info=None):
+                 on_state=None, on_log=None, net_info=None, other=None):
         self.dir = data_dir
         self.name = name
         self.way_ids = list(way_ids)
@@ -92,6 +92,8 @@ class Announcer:
         self.on_state = on_state or (lambda state, text: None)
         self.log = on_log or (lambda text: None)
         self.info = net_info
+        # For someone else's iPhone: its address, "" when that isn't known.
+        self.other, self.own, self.address = other, "", ""
         self.state = "starting"
         self.code = ""
         self.tries = 0
@@ -120,6 +122,7 @@ class Announcer:
             self.error = "no Wi-Fi IPv4 address: join Wi-Fi"
             self._set("failed", self.error)
             return False
+        net.other, self.own = self.other, net.ip
         for wid in self.way_ids:
             w = ways.Way(net, wid)
             try:
@@ -181,7 +184,12 @@ class Announcer:
                     conn, addr = self.listener.accept()
                 except OSError:
                     continue
-                self.log("the device connected from %s" % addr[0])
+                self.address = addr[0].rsplit(":", 1)[-1] if "." in addr[0] else addr[0]
+                if self.other is not None and self.address == self.own:
+                    self.log("this iPhone's own Settings connected: not the other one")
+                    conn.close()
+                    continue
+                self.log("the device connected")
                 self._set("connected")
                 threading.Thread(target=self._session, args=(conn,), daemon=True).start()
         finally:

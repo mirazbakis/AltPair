@@ -17,11 +17,12 @@ import base64
 import calendar
 import datetime
 import json
+import os
 import plistlib
 import time
 import uuid
 
-from .. import crypto, der, http, state
+from .. import accounts, crypto, der, http, state
 from ..log import line as log
 
 MACHINE_NAME = "altpair"
@@ -32,6 +33,12 @@ FREE_APP_IDS = 10           # App IDs a free team may hold at once (they expire 
 READS = {"listTeams", "listDevices", "listAllDevelopmentCerts", "listAppIds", "listApplicationGroups",
          "downloadTeamProvisioningProfile"}
 RETRY_WAITS = (2, 5)
+
+
+def machine_name():
+    """Certificate Name in Settings, for the next certificate made."""
+    name = state.settings().get("certificate_name")
+    return name if isinstance(name, str) and name else MACHINE_NAME
 
 
 class PortalError(Exception):
@@ -124,22 +131,24 @@ def spki_matches(spki, pkcs1_public):
     return pkcs1_public in spki
 
 
-def load_key():
+def _key_path(email):
+    return os.path.join(accounts.folder(email), "signing-key.der")
+
+
+def _read_key(path):
     try:
-        with open(state.path("signing-key.der"), "rb") as f:
+        with open(path, "rb") as f:
             return crypto.rsa_from_der(f.read())
     except (OSError, ValueError, TypeError):
         return None
 
 
-def load_or_create_key():
-    key = load_key()
-    if key is not None:
-        return key
-    log("portal: generating a 2048-bit signing key")
-    key = crypto.rsa_generate(2048)
-    state.write_private(state.path("signing-key.der"), crypto.rsa_to_der(key))
-    return key
+def load_key(email):
+    return _read_key(_key_path(email))
+
+
+def _save_key(email, key):
+    state.write_private(_key_path(email), crypto.rsa_to_der(key))
 
 
 def build_csr(key):
@@ -250,7 +259,7 @@ class Portal:
 
     def certificate_list(self, team):
         """The team's development certificates, newest expiry last."""
-        key = load_key()
+        key = load_key(self.account.email) or _read_key(state.path("signing-key.der"))
         modulus = crypto.rsa_public_pkcs1(key) if key is not None else None
         out = []
         for c in self.certificates(team):
@@ -269,13 +278,35 @@ class Portal:
     def revoke(self, team, serial):
         self.call("revokeDevelopmentCert", team, {"serialNumber": serial})
 
+    def _own_key(self, team):
+        """This Apple ID's signing key. A key left signed out by an altpair with one
+        Apple ID is taken when Apple lists its certificate here, else a new one is made."""
+        key = load_key(self.account.email)
+        if key is not None:
+            return key
+        old = None if accounts.is_guest(self.account.email) else _read_key(state.path("signing-key.der"))
+        if old is not None:
+            modulus = crypto.rsa_public_pkcs1(old)
+            for c in self.certificates(team):
+                try:
+                    if spki_matches(der.cert_info(c.get("certContent")).spki, modulus):
+                        _save_key(self.account.email, old)
+                        os.remove(state.path("signing-key.der"))
+                        return old
+                except (ValueError, TypeError):
+                    pass
+        log("portal: generating a 2048-bit signing key")
+        key = crypto.rsa_generate(2048)
+        _save_key(self.account.email, key)
+        return key
+
     def certificate(self, team):
         """Our development certificate and its key, reused while Apple still
         lists it; a new one otherwise. When the team has no room (7460),
         nothing is revoked here: a certificate altpair cannot sign with is
         another tool's, or altpair's on another device with this Apple ID,
         and revoking it stops that one's apps; the caller asks (CERTS_FULL)."""
-        key = load_or_create_key()
+        key = self._own_key(team)
         modulus = crypto.rsa_public_pkcs1(key)
         for c in self.certificates(team):
             content = c.get("certContent")
@@ -287,7 +318,7 @@ class Portal:
                     pass
         machine_id = str(uuid.uuid4()).upper()
         submitted = self.call("submitDevelopmentCSR", team, {"csrContent": build_csr(key),
-                                                             "machineName": MACHINE_NAME, "machineId": machine_id})
+                                                             "machineName": machine_name(), "machineId": machine_id})
         request = submitted.get("certRequest") if isinstance(submitted.get("certRequest"), dict) else {}
         request_id = _s(request, "certRequestId")
         for c in self.certificates(team):
@@ -318,8 +349,19 @@ class Portal:
         if listed is None:
             raise PortalError("This Apple ID does not list that certificate: it belongs to another Apple ID, or it "
                               "was revoked. Export it again where altpair signs with it.")
-        state.write_private(state.path("signing-key.der"), crypto.rsa_to_der(key))
+        _save_key(self.account.email, key)
         return DevCert.listed(listed, cert_der, key).serial
+
+    def adopt_key(self, team, key):
+        """The same from a private key alone: its certificate is at Apple."""
+        modulus = crypto.rsa_public_pkcs1(key)
+        for c in self.certificates(team):
+            try:
+                if spki_matches(der.cert_info(c.get("certContent")).spki, modulus):
+                    return self.adopt(team, bytes(c["certContent"]), key)
+            except (ValueError, TypeError):
+                continue
+        raise PortalError("This Apple ID has no certificate for that key.")
 
     def app_ids(self, team):
         return [to_app_id(d) for d in _list(self.call("listAppIds", team), "appIds")]
@@ -334,12 +376,37 @@ class Portal:
         self.call("deleteAppId", team, {"appIdId": app_id})
 
     def devices(self, team):
-        return [{"name": _s(d, "name"), "udid": _s(d, "deviceNumber")}
+        return [{"id": _s(d, "deviceId"), "name": _s(d, "name"), "udid": _s(d, "deviceNumber")}
                 for d in _list(self.call("listDevices", team), "devices")]
 
     def groups(self, team):
-        return [{"name": _s(g, "name"), "identifier": _s(g, "identifier")}
+        return [{"id": _s(g, "applicationGroup"), "name": _s(g, "name"), "identifier": _s(g, "identifier")}
                 for g in _list(self.call("listApplicationGroups", team), "applicationGroupList")]
+
+    def add_group(self, team, identifier, name):
+        self.call("addApplicationGroup", team, {"identifier": identifier, "name": clean_name(name)})
+
+    def rename_group(self, team, group, name):
+        self.call("updateApplicationGroup", team, {"applicationGroup": group["id"], "identifier": group["identifier"],
+                                                   "name": clean_name(name)})
+
+    def delete_group(self, team, group_id):
+        self.call("deleteApplicationGroup", team, {"applicationGroup": group_id})
+
+    def set_groups(self, team, app, group_ids):
+        """Gives an App ID these app groups, in place of those it had."""
+        if group_ids and app.features.get("APG3427HIY") is not True:
+            self.update_features(team, app, {"APG3427HIY": True})
+        self.call("assignApplicationGroupToAppId", team, {"appIdId": app.id, "applicationGroups": list(group_ids)})
+
+    def add_device(self, team, udid, name):
+        self.call("addDevice", team, {"deviceNumber": udid, "name": name})
+
+    def rename_device(self, team, device, name):
+        self.call("updateDevice", team, {"deviceId": device["id"], "deviceNumber": device["udid"], "name": name})
+
+    def remove_device(self, team, device):
+        self.call("deleteDevice", team, {"deviceId": device["id"], "deviceNumber": device["udid"]})
 
     def update_features(self, team, app, features):
         body = dict(features)
@@ -385,7 +452,10 @@ class Portal:
         return bytes(p["encodedProfile"])
 
     def add_increased_memory(self, team, app):
-        """Increased Memory Limit on an App ID (works on free teams, as
+        self.add_capabilities(team, app, ["INCREASED_MEMORY_LIMIT"])
+
+    def add_capabilities(self, team, app, ids):
+        """Capabilities, such as Increased Memory Limit, on an App ID (works on free teams, as
         GetMoreRam and isideload show). Needs a new profile and a reinstall to
         apply."""
         body = {"data": {
@@ -395,8 +465,8 @@ class Portal:
             "relationships": {"bundleIdCapabilities": {"data": [{
                 "type": "bundleIdCapabilities",
                 "attributes": {"settings": [], "enabled": True},
-                "relationships": {"capability": {"data": {"id": "INCREASED_MEMORY_LIMIT", "type": "capabilities"}}},
-            }]}},
+                "relationships": {"capability": {"data": {"id": i, "type": "capabilities"}}},
+            } for i in ids]}},
         }}
         h = self._headers()
         h["Content-Type"] = "application/vnd.api+json"
@@ -408,5 +478,5 @@ class Portal:
         except http.HttpError as e:
             raise PortalError(str(e)) from e
         if not r.ok:
-            raise PortalError("Apple refused Increased Memory Limit (HTTP %d): %s" % (
-                r.status, text[:200].decode("utf-8", "replace")))
+            raise PortalError("Apple refused %s (HTTP %d): %s" % (
+                ", ".join(i.replace("_", " ").title() for i in ids), r.status, text[:200].decode("utf-8", "replace")))

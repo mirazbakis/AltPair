@@ -37,7 +37,7 @@ import plistlib
 import time
 import uuid
 
-from .. import http, state
+from .. import client_config, http, state
 from ..log import line as log
 
 # Servers on Apple's macOS or Windows library, in the order they are tried, the
@@ -149,7 +149,7 @@ def advertised(client, server):
     return info
 
 
-def advertised_for(client, server, claim):
+def advertised_for(client, server, claim, folder=None):
     """What `server` advertises, for a saved session from before its route
     kept it; when it does not answer, what a fallback advertises if `claim`
     with it gives an identity `server` made here."""
@@ -164,7 +164,7 @@ def advertised_for(client, server, claim):
         except RuntimeError as e:
             log("anisette: %s" % e)
             continue
-        if fits(adv, claim) and Anisette(server, claim_info(claim, adv)).adi_pb is not None:
+        if fits(adv, claim) and Anisette(server, claim_info(claim, adv), folder).adi_pb is not None:
             return adv
     raise first
 
@@ -178,9 +178,9 @@ class Headers:
 
     def cpd(self):
         """The cpd ("client provided data") dictionary GrandSlam requests carry."""
-        d = {"bootstrap": "true", "icscrec": "true", "loc": "en_US", "pbe": "false", "prkgen": "true",
-             "svct": "iCloud"}
-        d.update(dict(self.pairs()))
+        d = {"bootstrap": "true", "icscrec": "true", "loc": client_config.get("customLocale") or "en_US",
+             "pbe": "false", "prkgen": "true", "svct": "iCloud"}
+        d.update(dict(self.pairs() + client_config.extra_headers()))
         return d
 
 
@@ -189,10 +189,14 @@ SERIAL_LETTERS = "0123456789CDFGHJKLMNPQRTVWXY"
 
 
 class Anisette:
-    def __init__(self, server, info):
+    def __init__(self, server, info, folder=None):
+        self.folder = folder or state.home()      # the Apple ID's own, each has its identity
         self.server = server      # made the identity, names its file, provisions
         self.via = server         # the server that answered last, kept with the identity
-        self.info = info
+        self.info = dict(info)
+        for key, name in (("client_info", "clientInfo"), ("user_agent", "userAgent")):
+            self.info[key] = client_config.get(name) or self.info[key]
+        self.device_part = client_config.identity_part()
         self.keychain_id = os.urandom(16)
         self.adi_pb = None
         try:
@@ -206,31 +210,33 @@ class Anisette:
             pass
 
     @classmethod
-    def for_claim(cls, server, adv, claim):
+    def for_claim(cls, server, adv, claim, folder=None):
         """None when the claim does not fit: only a server naming a Mac can
         claim another."""
         if not fits(adv, claim):
             return None
-        return cls(server, claim_info(claim, adv))
+        return cls(server, claim_info(claim, adv), folder)
 
     def state_path(self):
         host = self.server.removeprefix("https://").replace("/", "_").replace(":", "_")
-        kind = hashlib.sha256(self.info["client_info"].encode()).hexdigest()[:8]
-        return state.path("anisette-%s-%s.plist" % (host, kind))
+        kind = hashlib.sha256((self.info["client_info"] + self.device_part).encode()).hexdigest()[:8]
+        return os.path.join(self.folder, "anisette-%s-%s.plist" % (host, kind))
 
     def device_id(self):
-        return str(uuid.UUID(bytes=self.keychain_id))
+        return client_config.get("customDeviceID") or str(uuid.UUID(bytes=self.keychain_id))
 
     def serial(self):
         """The serial number Apple is told, always the same one for an identity. Without
         one Apple refuses most new identities (-29004), and since 2027-01-01 it answers
         -20970 to the number every sideloader shared. Identities made with that one are
         taken with another."""
+        if client_config.get("customSerialNumber"):
+            return client_config.get("customSerialNumber")
         digest = hashlib.sha256(b"serial number" + self.keychain_id).digest()
         return "".join(SERIAL_LETTERS[b % len(SERIAL_LETTERS)] for b in digest[:10])
 
     def local_user(self):
-        return hashlib.sha256(self.keychain_id).hexdigest()
+        return client_config.get("customLocalUserID") or hashlib.sha256(self.keychain_id).hexdigest()
 
     def forget(self):
         self.keychain_id, self.adi_pb = os.urandom(16), None
@@ -263,7 +269,8 @@ class Anisette:
             reply = self._ask(client, body)
             if reply.get("result") == "Headers":
                 return Headers(str(reply.get("X-Apple-I-MD-M") or ""), str(reply.get("X-Apple-I-MD") or ""),
-                               str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
+                               client_config.get("customRoutingInfo")
+                               or str(reply.get("X-Apple-I-MD-RINFO") or "17106176"), self.device_id())
             message = str(reply.get("message") or json.dumps(reply))
             log("anisette: %s get_headers: %s" % (self.server, message))
             if "-45061" in message:
@@ -325,7 +332,8 @@ class Anisette:
             ws = http.websocket(ws_url, timeout=30)
         except http.HttpError as e:
             raise RuntimeError("anisette provisioning socket: %s" % e) from e
-        extra = {"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()}
+        extra = dict(client_config.extra_headers())
+        extra.update({"X-Apple-I-MD-LU": self.local_user(), "X-Mme-Device-Id": self.device_id()})
         try:
             while True:
                 try:

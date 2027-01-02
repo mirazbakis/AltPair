@@ -53,12 +53,14 @@ WAYS = {
     "bc-subnet-boundif": ("the same with IP_BOUND_IF on the Wi-Fi interface",
                           dict(family=4, dest="subnet", broadcast=True, bound_if=True)),
     "uni6": ("unicast to the Wi-Fi interface's IPv6 link-local address", dict(family=6, dest="v6-link")),
+    "uni-other": ("unicast to another iPhone's address", dict(family=4, dest="other")),
     "uni6-global": ("unicast to each of the Wi-Fi interface's other IPv6 addresses", dict(family=6, dest="v6-global")),
 }
 
 # What altpair announces through: one name, three independent paths, so
 # one that a network refuses does not matter.
 DEFAULT = ("uni-wifi", "bc-subnet", "uni6")
+OTHER = ("uni-other", "bc-subnet")
 
 
 def err_text(e):
@@ -69,6 +71,8 @@ def err_text(e):
 
 class Net:
     """This device's Wi-Fi as `netinfo.discover()` found it."""
+
+    other = None        # another iPhone's address (other.py)
 
     def __init__(self, info):
         wifi = info.get("wifi") or {}
@@ -94,6 +98,8 @@ class Way:
 
     def destinations(self):
         d, n = self.spec["dest"], self.net
+        if d == "other":
+            return [(n.other, mdns.PORT)] if n.other else []
         if d == "wifi":
             return [(n.ip, mdns.PORT)] if n.ip else []
         if d == "subnet":

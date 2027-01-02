@@ -10,7 +10,7 @@
 
 import threading
 
-from . import ashell, awake, history, sources
+from . import anisette_settings, ashell, awake, client_config, history, sources, state
 from .log import line as log
 from .log import redact
 from .randomness import pairing_code
@@ -26,6 +26,16 @@ APP_URLS = {
 }
 
 
+# Actions that carry nothing and go to the jobs.
+SIMPLE = frozenset((
+    "job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export", "update.check", "appid.list",
+    "device.list", "group.list", "crash.list", "source.list", "history.list", "history.clear", "anisette.check",
+    "anisette.reset", "config.ask", "config.reset", "config.export", "jit.list", "profile.list", "location.stop",
+    "location.stop-driving", "location.show", "other.list", "device.info", "device.restart", "devmode.show", "devmode.on",
+    "logs.stop", "logs.clear", "apps.device", "apps.update-all", "health.check", "connection.details", "connection.ask",
+    "backup.make", "log.show", "log.clear", "help.show", "ipa.list", "jit.forget", "news.list"))
+
+
 class PairingController:
     def __init__(self, page_state, mock=False, team_id="", choose_team=False):
         self.page_state = page_state
@@ -36,12 +46,14 @@ class PairingController:
         )
         from .jobs import Jobs
         self.jobs = Jobs(page_state, self.account, mock=mock)
+        page_state.location = self.jobs.spoofer.snapshot
+        page_state.take_route = self.jobs.open_route
         self.flow = None
         if not self.mock:
-            from .pairing import flow
+            from .pairing import flow, imported
             self.flow = flow
             flow.adopt_legacy_pairing()
-            if flow.load_record() is not None:
+            if imported.paired():
                 page_state.set_pairing("paired", message="This device is paired.")
         self._lock = threading.Lock()
         self._thread = None
@@ -55,11 +67,12 @@ class PairingController:
                 self.page_state.set_theme(action["theme"])
                 return
             if action.get("action", "").startswith("account."):
+                if action["action"] in ("account.sign-out", "account.forget") and self.jobs.busy():
+                    self.page_state.set_notice("Something else is running. Wait for it to finish.", ok=False)
+                    return True
                 return self.account.action(action)
             return self._job_action(action)
-        if action in ("job.cancel", "job.dismiss", "cert.list", "cert.export", "pairing.export", "update.check",
-                      "appid.list", "device.list", "group.list", "crash.list", "source.list", "history.list",
-                      "history.clear"):
+        if action in SIMPLE:
             return self._job_action({"action": action})
         if action == "pair.return":
             return
@@ -210,8 +223,13 @@ class PairingController:
         name = request.get("action")
         jobs = self.jobs
         sign_in = self.page_state.sign_in_apps()
+        if name.startswith(("location.", "place.")):
+            return self._location_action(name, request)
         try:
-            if name == "app.install":
+            own = getattr(jobs, "do_" + name.replace(".", "_").replace("-", "_"), None)
+            if own is not None:
+                started = own(request)
+            elif name == "app.install":
                 started = jobs.install_app(request["key"], sign_in, request.get("options"))
             elif name == "app.install-url":
                 started = jobs.install_url(request["url"], sign_in, request.get("options"))
@@ -225,15 +243,61 @@ class PairingController:
                                                         request["profile"], request["password"], request.get("options"))
             elif name == "app.jit":
                 started = jobs.enable_jit(request["bundle_id"])
+            elif name == "jit.open":
+                started = jobs.enable_jit(request["bundle_id"], request["folder"])
+            elif name == "other.list":
+                return jobs.show_others()
+            elif name == "other.pair":
+                started = jobs.pair_other(request["address"])
+            elif name == "other.forget":
+                from . import other
+                other.forget(request["id"])
+                return jobs.show_others()
+            elif name == "other.install":
+                started = jobs.install_other(request)
+            elif name == "jit.list":
+                return jobs.load_jit()
+            elif name == "jit.script":
+                from .device import jit
+                jit.pick(request["bundle_id"], request["script"])
+                return True
+            elif name == "jit.stop":
+                from .device import jit
+                jit.stop(request["bundle_id"])
+                return True
+            elif name == "ipa.inspect":
+                return jobs.inspect(request["file"])
             elif name == "app.backup":
                 started = jobs.back_up(request["bundle_id"])
             elif name == "app.restore":
                 started = jobs.restore(request["bundle_id"], request["file"])
+            elif name == "app.update":
+                started = jobs.update(request["bundle_id"], sign_in)
             elif name == "app.skip-update":
                 sources.skip(request["bundle_id"], request["version"])
                 return jobs.load_sources(False)
             elif name == "appid.delete":
                 started = jobs.delete_app_id(request["id"])
+            elif name == "appid.add":
+                started = jobs.add_app_id(request["identifier"], request["name"])
+            elif name == "appid.profile":
+                started = jobs.save_app_id_profile(request["id"])
+            elif name == "appid.groups":
+                return jobs.load_app_id_groups(request["id"])
+            elif name == "appid.set-groups":
+                started = jobs.set_app_id_groups(request["id"], request["groups"])
+            elif name in ("group.add", "group.rename", "group.delete"):
+                started = jobs.change_group(name[6:], request.get("id", ""), request.get("identifier", ""),
+                                            request.get("name", ""))
+            elif name in ("device.add", "device.rename", "device.remove"):
+                started = jobs.change_device(name[7:], request.get("id", ""), request.get("udid", ""),
+                                             request.get("name", ""))
+            elif name == "profile.list":
+                return jobs.load_profiles()
+            elif name in ("profile.save", "profile.remove"):
+                started = jobs.change_profile(name[8:], request["uuid"])
+            elif name == "source.app":
+                return jobs.open_source_app(request["link"], request["bundle_id"])
             elif name == "appid.list":
                 return jobs.load_app_ids()
             elif name == "device.list":
@@ -266,6 +330,21 @@ class PairingController:
                 started = jobs.revoke(request["serial"])
             elif name == "cert.export":
                 started = jobs.export_certificate()
+            elif name == "cert.import":
+                started = jobs.import_certificate(request["file"], request["password"])
+            elif name == "anisette.check":
+                return jobs.check_servers()
+            elif name == "config.ask":
+                return jobs.ask_server_config()
+            elif name == "config.export":
+                self.page_state.set_notice(jobs.export_config())
+                return True
+            elif name in ("anisette.server", "anisette.reset", "config.save", "config.reset"):
+                if jobs.busy() or self.account.busy():
+                    started = False
+                else:
+                    self._change_sign_in(name, request)
+                    return True
             elif name == "job.answer":
                 return jobs.answer(request["answer"])
             elif name == "job.cancel":
@@ -286,6 +365,14 @@ class PairingController:
             elif name == "pairing.export":
                 self.page_state.set_notice(jobs.export_pairing())
                 return True
+            elif name == "pairing.import":
+                if jobs.busy() or (self._thread is not None and self._thread.is_alive()):
+                    started = False
+                else:
+                    said = jobs.import_pairing(request["file"])
+                    self.page_state.set_pairing("paired", message="This iPhone is paired.")
+                    self.page_state.set_notice(said)
+                    return True
             elif name == "cert.list":
                 threading.Thread(target=self._list_certificates, daemon=True).start()
                 return True
@@ -297,6 +384,74 @@ class PairingController:
         if started is False:
             self.page_state.set_notice("Something else is running. Wait for it to finish.", ok=False)
         return True
+
+    def _location_action(self, name, request):
+        """Tools › Location."""
+        from . import location, routes
+        from .jobs import JobError
+        jobs, spoofer = self.jobs, self.jobs.spoofer
+        try:
+            if name == "location.simulate":
+                place = routes.point(request["lat"], request["lon"])
+                if place is None:
+                    raise JobError("That isn't a place on the map.")
+                if jobs.simulate(place) is False:
+                    raise JobError("Something else is running. Wait for it to finish.")
+            elif name == "location.drive":
+                if jobs.drive(request["speed"] / 3.6, request["end"]) is False:
+                    raise JobError("Something else is running. Wait for it to finish.")
+            elif name == "location.stop":
+                spoofer.stop()
+            elif name == "location.pause":
+                spoofer.pause(request["on"])
+            elif name == "location.stop-driving":
+                spoofer.stop_driving()
+            elif name == "location.stop-after":
+                spoofer.stop_after(request["minutes"])
+            elif name == "location.drift":
+                state.update_settings({"location_drift": request["on"]})
+            elif name == "location.search":
+                jobs.search_places(request["words"])
+            elif name == "location.plan":
+                jobs.plan_route(request["stops"], request["on_foot"])
+            elif name == "location.show":
+                jobs.show_places()
+            else:
+                if name == "place.save":
+                    location.save_place(request["name"], request["lat"], request["lon"])
+                elif name == "place.rename":
+                    location.rename_place(request["id"], request["name"])
+                else:
+                    location.remove_place(request["id"])
+                jobs.show_places()
+        except (JobError, location.LocationError) as e:
+            self.page_state.set_notice(str(e), ok=False)
+        return True
+
+    def _change_sign_in(self, name, request):
+        """Settings › Anisette: what the next sign-in uses."""
+        page = self.page_state
+        try:
+            if name == "anisette.server":
+                anisette_settings.choose(request["server"])
+            elif name == "anisette.reset":
+                if self.mock:
+                    page.set_mock_accounts([], "")
+                else:
+                    anisette_settings.reset()
+                self.account.forget_sessions(passwords=True)
+                page.forget_account_lists()
+                page.set_signin("signed-out", message="Signed out.")
+                page.set_notice("Anisette Data Reset")
+                return
+            else:
+                another = client_config.save(request["values"] if name == "config.save" else {})
+                page.set_notice("Saved. This is another device to Apple, so the next sign-in may ask for a code."
+                                if another else "Saved.")
+        except (ValueError, client_config.ConfigError) as e:
+            page.set_notice(str(e), ok=False)
+            return
+        self.account.forget_sessions()
 
     def _list_certificates(self):
         try:

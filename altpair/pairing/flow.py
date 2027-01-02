@@ -71,10 +71,11 @@ class Failed(Exception):
         self.reason = reason
 
 
-def run(on_event, cancelled=None):
+def run(on_event, cancelled=None, other=None):
     """Pairs; the PairingRecord. `on_event(kind, value)`: ("waiting", None),
     ("code", (code, attempt)), ("wrong", tries_left), ("paired", name).
-    `cancelled` (an Event): the page's Cancel, within a second."""
+    `cancelled` (an Event): the page's Cancel, within a second. `other`: pairs
+    someone else's iPhone (its address, or "") and saves nothing."""
     done = threading.Event()
     seen = {"wrong": 0, "active": time.monotonic()}
 
@@ -92,8 +93,8 @@ def run(on_event, cancelled=None):
         elif st in ("paired", "failed", "stopped"):
             done.set()
 
-    ann = announcer.Announcer(state.home(), DISPLAY_NAME, ways.DEFAULT, on_state=on_state,
-                              on_log=lambda line: log("pair: %s" % line))
+    ann = announcer.Announcer(state.home(), DISPLAY_NAME, ways.DEFAULT if other is None else ways.OTHER,
+                              on_state=on_state, on_log=lambda line: log("pair: %s" % line), other=other)
     if not ann.start():
         raise _why(ann.error)
     try:
@@ -108,6 +109,9 @@ def run(on_event, cancelled=None):
                 raise Failed(LOCAL_NETWORK, "local-network")
             if ann.state in ("announcing", "wrong") and time.monotonic() - seen["active"] > WAIT_FOR_DEVICE:
                 raise Failed(TIMED_OUT, "timeout")
+        if ann.state == "paired" and ann.record and other is not None:
+            ann.record.address = ann.address
+            return ann.record
         if ann.state == "paired" and ann.record:
             state.write_private(record_path(), ann.record.to_xml())
             on_event("paired", None)

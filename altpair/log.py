@@ -70,6 +70,15 @@ def line(text):
             pass
 
 
+def clear():
+    with _lock:
+        _recent.clear()
+        try:
+            os.remove(state.path("altpair.log"))
+        except OSError:
+            pass
+
+
 def recent():
     with _lock:
         return list(_recent)

@@ -347,3 +347,25 @@ def _open(p12, password):
         except ValueError:
             pass
     raise P12Error("The .p12 holds no certificate for its key.")
+
+
+def open_pem(data):
+    """(certificate or None, key) of a .pem or .key file."""
+    import base64
+    import re
+    from .. import crypto
+    cert = key = None
+    for name, body in re.findall(rb"-----BEGIN ([A-Z ]+)-----(.*?)-----END \1-----", data, re.S):
+        if b"ENCRYPTED" in name or b"Proc-Type" in body:
+            raise P12Error("That key is locked with a password. Use a .p12.")
+        try:
+            raw = base64.b64decode(re.sub(rb"\s", b"", body))
+            if name == b"CERTIFICATE":
+                cert = cert or raw
+            elif name.endswith(b"PRIVATE KEY"):
+                key = key or crypto.rsa_from_der(raw)
+        except (ValueError, TypeError) as e:
+            raise P12Error("That key can't be read.") from e
+    if key is None:
+        raise P12Error("That file has no private key.")
+    return cert, key

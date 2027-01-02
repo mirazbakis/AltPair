@@ -32,11 +32,12 @@ import os
 import plistlib
 import re
 import threading
+import time
 import uuid
 
 from .. import ashell, awake, http, state
 from ..log import line as log
-from . import services
+from . import mounter, services
 from .xpc import I64, FileTransfer, RemoteXpc
 
 DDI_BASE = ("https://raw.githubusercontent.com/doronz88/DeveloperDiskImage/main/PersonalizedImages/"
@@ -247,6 +248,11 @@ def cryptex_ticket(client, identity, chip, nonce):
 def ensure_ddi(session, client, progress):
     """Installs the developer disk image unless it already is. True when it
     was installed now (the RSD service list then needs a fresh session)."""
+    if mounter.needed(session.properties):
+        try:
+            return mounter.ensure(session, client, progress)
+        except (mounter.MountError, services.ServiceError) as e:
+            raise JitError(str(e)) from e
     if ddi_installed(session):
         return False
     identity, payloads = _ddi_files(client, progress)
@@ -287,40 +293,80 @@ def ensure_ddi(session, client, progress):
 
 # --- app service ----------------------------------------------------------------------
 
+def _invoke(session, feature, given):
+    """Asks CoreDevice's app service for a feature; its output."""
+    conn = session.connect((APP_SERVICE,))
+    try:
+        x = RemoteXpc.connect(conn)
+        version = {"originalComponentsCount": I64(2), "components": [629, 3], "stringValue": "629.3"}
+        x.send({
+            "CoreDevice.CoreDeviceDDIProtocolVersion": I64(0),
+            "CoreDevice.action": {},
+            "CoreDevice.coreDeviceVersion": version,
+            "CoreDevice.deviceIdentifier": str(uuid.uuid4()),
+            "CoreDevice.featureIdentifier": "com.apple.coredevice.feature." + feature,
+            "CoreDevice.input": given,
+            "CoreDevice.invocationIdentifier": str(uuid.uuid4()),
+        }, True)
+        reply = x.recv()
+    finally:
+        conn.close()
+    return _d(reply, "CoreDevice.output"), reply
+
+
 def launch(session, bundle_id, stopped, arguments=()):
     """Launches the app, stopped at its first instruction when `stopped`
     (apps served through brk must not run before the debugger is there), with
     `arguments` (LiveContainer's `-selected FOLDER`: the app it runs); its
     pid."""
-    conn = session.connect((APP_SERVICE,))
-    try:
-        x = RemoteXpc.connect(conn)
-        version = {"originalComponentsCount": I64(2), "components": [629, 3], "stringValue": "629.3"}
-        request = {
-            "CoreDevice.CoreDeviceDDIProtocolVersion": I64(0),
-            "CoreDevice.action": {},
-            "CoreDevice.coreDeviceVersion": version,
-            "CoreDevice.deviceIdentifier": str(uuid.uuid4()),
-            "CoreDevice.featureIdentifier": "com.apple.coredevice.feature.launchapplication",
-            "CoreDevice.input": {
-                "applicationSpecifier": {"bundleIdentifier": {"_0": bundle_id}},
-                "options": {"arguments": list(arguments), "environmentVariables": {}, "standardIOUsesPseudoterminals": True,
-                            "startStopped": stopped, "terminateExisting": True, "user": {"active": True},
-                            "platformSpecificOptions": plistlib.dumps({}, fmt=plistlib.FMT_XML)},
-                "standardIOIdentifiers": {}},
-            "CoreDevice.invocationIdentifier": str(uuid.uuid4()),
-        }
-        x.send(request, True)
-        reply = x.recv()
-    finally:
-        conn.close()
-    output = _d(reply, "CoreDevice.output")
+    output, reply = _invoke(session, "launchapplication", {
+        "applicationSpecifier": {"bundleIdentifier": {"_0": bundle_id}},
+        "options": {"arguments": list(arguments), "environmentVariables": {}, "standardIOUsesPseudoterminals": True,
+                    "startStopped": stopped, "terminateExisting": True, "user": {"active": True},
+                    "platformSpecificOptions": plistlib.dumps({}, fmt=plistlib.FMT_XML)},
+        "standardIOIdentifiers": {}})
     if not isinstance(output, dict):
         raise JitError("the device did not launch the app: %r" % (_d(reply, "CoreDevice.error"),))
     pid = _d(output, "processToken", "processIdentifier")
     if not isinstance(pid, int):
         raise JitError("the launch answer has no process id")
     return pid
+
+
+def reopened(session, bundle_id, after, tries=40):
+    """The process an app runs as once it closed itself (`after`) and opened
+    again, as LiveContainer does to run an app; None when it stays closed."""
+    path = next((str(a.get("Path") or "") for a in services.installed_apps(session)
+                 if a.get("CFBundleIdentifier") == bundle_id), "").removeprefix("/private")
+    if not path:
+        return None
+    for _ in range(tries):
+        output, _reply = _invoke(session, "listprocesses", {})
+        for p in (_d(output, "processTokens") or []) if isinstance(output, dict) else []:
+            pid, url = _d(p, "processIdentifier"), _d(p, "executableURL", "relative")
+            if isinstance(pid, int) and pid != after and isinstance(url, str):
+                file = url.removeprefix("file://").removeprefix("/private").replace("%20", " ")
+                # The app itself, not one of its extensions.
+                if file.startswith(path + "/") and "/" not in file[len(path) + 1:]:
+                    return pid
+        time.sleep(0.2)
+    return None
+
+
+def attach(session, pid):
+    """A debugserver connection to a process: (connection, Gdb)."""
+    conn = session.connect((DEBUG_PROXY,))
+    try:
+        gdb = Gdb(conn)
+        gdb.send_raw(b"++")
+        if gdb.command("QStartNoAckMode") == "OK":
+            gdb.ack = False
+        if gdb.command("vAttach;%x" % pid).startswith("E"):
+            raise JitError("debugserver could not attach.")
+        return conn, gdb
+    except BaseException:
+        conn.close()
+        raise
 
 
 # --- debugserver -------------------------------------------------------------------------
@@ -424,6 +470,8 @@ def copy_memory(gdb, dest, src, size):
 # a script the user imported is "js:<its name>" (jsjit.py).
 DETACH, UNIVERSAL_JS, LEGACY_JS, GEODE_JS, MACIOS_JS = "detach", "universal", "legacy", "geode", "macios"
 SCRIPTS = (DETACH, UNIVERSAL_JS, LEGACY_JS, GEODE_JS, MACIOS_JS)
+NAMES = {UNIVERSAL_JS: "Universal", LEGACY_JS: "Legacy", GEODE_JS: "Geode", MACIOS_JS: "maciOS",
+         DETACH: "Attach Only"}
 # The apps StikDebug gives each script (AutoScriptAssignments.swift, the
 # same day), by their name on the device.
 ASSIGNED = (
@@ -538,6 +586,8 @@ def serve(gdb, script):
         if insn & 0xFFE0001F != 0xD4200000 or not (
                 immediate in (UNIVERSAL_BRK, LEGACY_BRK, SCRIPT_BRK)
                 or (script == GEODE_JS and immediate in (COPY_BRK, LET_GO_BRK))):
+            if _stopping(gdb):
+                return "detached"
             # The stop's own reply is the next stop: none is lost (a signal
             # sent to a thread included).
             stop = gdb.command("vCont;S%s:%s" % (stop[1:3], tid), timeout=FOREVER)
@@ -579,6 +629,8 @@ def serve(gdb, script):
             copy_memory(gdb, x0, x1, x2)
         else:
             return "detached"
+        if _stopping(gdb):
+            return "detached"
         stop = gdb.command("c", timeout=FOREVER)
 
 
@@ -592,6 +644,77 @@ def serving():
     with _serving_lock:
         _serving[:] = [t for t in _serving if t.is_alive()]
         return list(_serving)
+
+
+# The apps served now, for the page: {"bundle_id", "name", "script", "gdb"}.
+_active = []
+
+
+def active():
+    with _serving_lock:
+        return [{k: a[k] for k in ("bundle_id", "name", "script")} for a in _active]
+
+
+def _stopping(gdb):
+    wanted = getattr(gdb, "stopping", None)
+    return wanted is not None and wanted.is_set()
+
+
+def stop(bundle_id):
+    """Lets an app go: it is interrupted, then detached by what serves it."""
+    with _serving_lock:
+        found = [a["gdb"] for a in _active if a["bundle_id"] == bundle_id]
+    for gdb in found:
+        gdb.stopping.set()
+        try:
+            gdb.send_raw(b"\x03")
+        except Exception as e:
+            log("jit: stop: %s" % e)
+    return bool(found)
+
+
+def chosen(bundle_id):
+    """The script picked for an app, or "" for altpair's own choice."""
+    picked = state.settings().get("jit_scripts")
+    script = picked.get(bundle_id) if isinstance(picked, dict) else ""
+    return script if script and known(script) else ""
+
+
+def pick(bundle_id, script):
+    picked = state.settings().get("jit_scripts")
+    picked = {k: v for k, v in picked.items() if k != bundle_id} if isinstance(picked, dict) else {}
+    if known(script):
+        picked[bundle_id] = script
+    state.update_settings({"jit_scripts": picked})
+
+
+def debuggable(app):
+    e = app.get("Entitlements")
+    return isinstance(e, dict) and e.get("get-task-allow") is True
+
+
+def contained_apps(session, host):
+    """The apps inside LiveContainer: [{"folder", "name", "bundle_id"}]."""
+    folder, out = "/Documents/Applications", []
+    afc = services.app_container(session, host, False)
+    try:
+        try:
+            names = afc.read_dir(folder)
+        except services.ServiceError:
+            names = []      # none yet
+        for name in names:
+            if not name.endswith(".app"):
+                continue
+            try:
+                info = plistlib.loads(afc.read_file("%s/%s/Info.plist" % (folder, name), 4 << 20))
+            except (services.ServiceError, plistlib.InvalidFileException, ValueError, EOFError):
+                continue
+            text = lambda k: info.get(k) if isinstance(info.get(k), str) else ""
+            out.append({"folder": name, "name": text("CFBundleDisplayName") or text("CFBundleName") or name[:-4],
+                        "bundle_id": text("CFBundleIdentifier")})
+    finally:
+        afc.close()
+    return sorted(out, key=lambda a: a["name"].casefold())
 
 
 def _served(gdb, script):
@@ -629,6 +752,27 @@ def _heartbeat(own, done):
         services.heartbeat(own, done)
     except Exception as e:
         log("jit: heartbeat: %s" % e)
+
+
+def _follow(own, bundle_id, name, pid, entry, script, how):
+    """LiveContainer closes and opens itself again to run an app, which needs JIT
+    anew: goes on with its new process."""
+    for _ in range(5):
+        if how != "ended" or entry["gdb"].stopping.is_set() or not bundle_id.lower().startswith(SERVED_HOSTS) \
+                or script not in SCRIPTS:
+            break
+        pid = reopened(own, bundle_id, pid)
+        if pid is None:
+            break
+        log("jit: %s opened itself again; following it" % name)
+        conn, gdb = attach(own, pid)
+        gdb.stopping = entry["gdb"].stopping
+        entry["gdb"] = gdb
+        try:
+            how = _served(gdb, script)
+        finally:
+            conn.close()
+    return how
 
 
 def enable(session, open_own, bundle_id, name, progress, script, arguments=(), js=None):
@@ -682,10 +826,20 @@ def enable(session, open_own, bundle_id, name, progress, script, arguments=(), j
             serving = lambda: jsjit.run(gdb, pid, js[1], js[0], js[2])
         else:
             serving = lambda: _served(gdb, script)
-        t = threading.Thread(target=_serve_on, args=(own, conn, name, serving), daemon=True,
-                             name="jit-%s" % bundle_id)
+        gdb.stopping = threading.Event()
+        entry = {"bundle_id": bundle_id, "name": name, "script": js[0] if js else NAMES.get(script, script), "gdb": gdb}
+
+        def run():
+            try:
+                _serve_on(own, conn, name, lambda: _follow(own, bundle_id, name, pid, entry, script, serving()))
+            finally:
+                with _serving_lock:
+                    _active.remove(entry)
+
+        t = threading.Thread(target=run, daemon=True, name="jit-%s" % bundle_id)
         with _serving_lock:
             _serving.append(t)
+            _active.append(entry)
         t.start()
         handed = True
     finally:

@@ -26,10 +26,11 @@ def entries():
     return [e for e in found if isinstance(e, dict)] if isinstance(found, list) else []
 
 
-def add(kind, name, ok, text):
+def add(kind, name, ok, text, again=None):
+    """`again`: what installs it once more: [key], or [source, bundle ID]."""
     with _lock:
         kept = [{"kind": kind, "name": str(name)[:80], "ok": bool(ok), "text": str(text)[:400],
-                 "at": int(time.time())}] + entries()
+                 "at": int(time.time()), "again": list(again or ())}] + entries()
         state.write_private(state.path("history.json"), json.dumps(kept[:MOST]))
 
 

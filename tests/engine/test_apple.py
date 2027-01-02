@@ -26,6 +26,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -603,7 +604,7 @@ class NewIdentities(unittest.TestCase):
             info = {"client_info": "a Mac"}
             anisette_lock = threading.Lock()
 
-            def __init__(self, server, adv, claim):
+            def __init__(self, server, adv, claim, folder=None):
                 self.anisette = self
 
             def forget(self):
@@ -616,8 +617,12 @@ class NewIdentities(unittest.TestCase):
             gsa.check({"Status": {"ec": -22406, "em": "incorrect"}})
 
         adv = {"client_info": "<MacBookPro17,1> <Mac OS X;27.2.1;26B131>", "user_agent": "akd/1.0"}
-        with unittest.mock.patch.multiple(gsa, GrandSlam=Session, login_on=login_on, saved_route=lambda: None,
-                                          candidate_servers=lambda client: ["https://one.test", "https://two.test"]), \
+        with tempfile.TemporaryDirectory() as home, \
+                unittest.mock.patch.object(gsa.state, "home", return_value=home), \
+                unittest.mock.patch.multiple(gsa, GrandSlam=Session, login_on=login_on,
+                                             saved_route=lambda folder: None,
+                                             candidate_servers=lambda client, folder: [
+                                                 "https://one.test", "https://two.test"]), \
                 unittest.mock.patch.object(gsa.anisette, "advertised", lambda client, server: adv):
             with self.assertRaises(gsa.WrongPassword):
                 gsa.login("a@example.com", "password", None, lambda text: None, None)

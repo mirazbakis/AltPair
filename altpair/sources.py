@@ -16,7 +16,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
-from . import state
+from . import ashell, state
 from .log import line as log
 
 LARGEST = 64 << 20
@@ -72,13 +72,97 @@ def parse(data):
             if isinstance(v, dict) and text(v, "version") and text(v, "downloadURL").startswith("https://"):
                 versions.append({"version": text(v, "version"), "url": text(v, "downloadURL"),
                                  "sha256": text(v, "sha256"), "date": (text(v, "date") or text(v, "versionDate"))[:10],
-                                 "min_ios": text(v, "minOSVersion"),
+                                 "min_ios": text(v, "minOSVersion"), "max_ios": text(v, "maxOSVersion"),
+                                 "size": v.get("size") if isinstance(v.get("size"), int) else 0,
                                  "notes": (text(v, "localizedDescription") if v is not a else "")[:1500]})
         if versions:
             apps.append({"bundle_id": text(a, "bundleIdentifier"), "name": text(a, "name") or text(a, "bundleIdentifier"),
                          "developer": text(a, "developerName"), "about": text(a, "localizedDescription")[:3000],
-                         "versions": versions[:30]})
-    return {"name": text(raw, "name") or "Source", "apps": apps}
+                         "shots": _shots(a), "versions": versions[:30]})
+    return {"name": text(raw, "name") or "Source", "apps": apps, "news": _news(raw.get("news"))}
+
+
+def _news(listed):
+    out = []
+    for n in listed if isinstance(listed, list) else []:
+        text = lambda k: n.get(k) if isinstance(n.get(k), str) else ""
+        if isinstance(n, dict) and text("title"):
+            out.append({"title": text("title")[:200], "caption": text("caption")[:1000], "date": text("date")[:10],
+                        "url": text("url") if text("url").startswith("https://") else ""})
+    return out[:50]
+
+
+def news(own):
+    """The news of every source and AltLoad's own, newest first."""
+    with _lock:
+        read = [_read[u] for u in links() if u in _read]
+        has = any(_same(u, own) for u in links())
+    if not has:
+        try:
+            read.append(_fetch(own))
+        except Exception as e:
+            log("news: %s" % e)
+    found = [dict(n, source=s["name"]) for s in read for n in s.get("news", ())]
+    return sorted(found, key=lambda n: n["date"], reverse=True)[:60]
+
+
+def add_file(data):
+    """A source from a .json file. Nothing is fetched for it again."""
+    found = parse(data)
+    link = "file:" + hashlib.sha256(data).hexdigest()[:24]
+    state.write_private(_copy(link), data)
+    with _lock:
+        _read[link], _errors[link] = found, ""
+    if link not in links():
+        state.update_settings({"sources": links() + [link]})
+
+
+def _shots(app):
+    """The https addresses of an app's screenshots, in either way sources list them."""
+    listed = app.get("screenshots") or app.get("screenshotURLs") or []
+    if isinstance(listed, dict):
+        listed = listed.get("iphone") or []
+    found = [s.get("imageURL") if isinstance(s, dict) else s for s in listed] if isinstance(listed, list) else []
+    return [s for s in found if isinstance(s, str) and s.startswith("https://") and len(s) <= 2048][:10]
+
+
+def runs(version):
+    """Whether this iPhone's iOS takes a version."""
+    ios = ashell.ios_version()
+    return not ios or not ((version["min_ios"] and newer(version["min_ios"], ios))
+                           or (version["max_ios"] and newer(ios, version["max_ios"])
+                               and not ios.startswith(version["max_ios"] + ".")))
+
+
+def best(app):
+    """The newest version that runs here, else the newest."""
+    return next((v for v in app["versions"] if runs(v)), app["versions"][0])
+
+
+def details(link, bundle_id):
+    """An app's own page."""
+    app = find(link, bundle_id)
+    if app is None:
+        raise SourceError("That app isn't in the source any more.")
+    chosen = best(app)
+    return {"link": link, "bundle_id": bundle_id, "name": app["name"], "developer": app["developer"],
+            "about": app["about"], "notes": chosen["notes"], "version": chosen["version"], "shots": len(app["shots"]),
+            "size": chosen["size"], "versions": [{"version": v["version"], "date": v["date"], "min_ios": v["min_ios"],
+                                                  "max_ios": v["max_ios"], "runs": runs(v)} for v in app["versions"]]}
+
+
+def screenshot(link, bundle_id, number):
+    """(type, bytes) of a screenshot, fetched here so the page itself asks nobody but altpair."""
+    from .catalog import client
+    app = find(link, bundle_id)
+    if app is None or not 0 <= number < len(app["shots"]):
+        return None
+    r = client().get(app["shots"][number], timeout=20)
+    data = r.read()
+    if not r.ok or len(data) > 12 << 20:
+        return None
+    kinds = ((b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"RIFF", "image/webp"))
+    return next(((kind, data) for start, kind in kinds if data.startswith(start)), None)
 
 
 def _copy(link):
@@ -86,6 +170,9 @@ def _copy(link):
 
 
 def _fetch(link):
+    if link.startswith("file:"):
+        with open(_copy(link), "rb") as f:
+            return parse(f.read())
     from .catalog import client
     r = client().get(link, headers={"Accept": "application/json"}, timeout=25)
     data = r.read()
@@ -175,7 +262,7 @@ def search(link, words):
                 if len(out) == SHOWN:
                     return {"apps": out, "more": True}
                 out.append({"link": u, "bundle_id": a["bundle_id"], "name": a["name"], "developer": a["developer"],
-                            "version": a["versions"][0]["version"]})
+                            "version": best(a)["version"]})
     return {"apps": out, "more": more}
 
 
@@ -192,9 +279,10 @@ def updates(entries):
     out = {}
     for e in entries:
         app = find(e.origin, e.original_id) if e.origin else None
-        if app and newer(app["versions"][0]["version"], e.version) and \
-                skipped.get(e.bundle_id) != app["versions"][0]["version"]:
-            out[e.bundle_id] = app["versions"][0]["version"]
+        version = best(app) if app else None
+        if app and runs(version) and newer(version["version"], e.version) and \
+                skipped.get(e.bundle_id) != version["version"]:
+            out[e.bundle_id] = version["version"]
     return out
 
 

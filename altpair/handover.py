@@ -22,6 +22,8 @@ import json
 import os
 import struct
 
+from . import client_config
+
 LIBRARY_NAME = "AltLoadSignIn.dylib"
 FILE = "Library/altload-signin.json"
 
@@ -85,9 +87,9 @@ def _u32(data, at):
     return struct.unpack_from("<I", data, at)[0]
 
 
-def _add_to_slice(data, start, end, path):
-    """Adds LC_LOAD_WEAK_DYLIB `path` to the thin Mach-O in data[start:end].
-    False when it is there already."""
+def _add_to_slice(data, start, end, path, kind_added, fields):
+    """Adds a load command with `path` to the thin Mach-O in data[start:end].
+    `fields`: what comes before the path. False when it is there already."""
     if _u32(data, start) != MH_MAGIC_64:
         raise HandoverError("The app's executable isn't a 64-bit one.")
     count = _u32(data, start + 16)
@@ -106,15 +108,15 @@ def _add_to_slice(data, start, end, path):
                 offset = _u32(data, at + 72 + i * 80 + 48)
                 if offset > 0:
                     room = min(room, start + offset)
-        elif kind == LC_LOAD_WEAK_DYLIB:
+        elif kind == kind_added:
             name = at + _u32(data, at + 8)
-            if bytes(data[name:at + length]).startswith(raw):
+            if bytes(data[name:at + length]).split(b"\0")[0] == raw:
                 return False
         at += length
-    length = (24 + len(raw) + 1 + 7) // 8 * 8
+    length = (8 + len(fields) + len(raw) + 1 + 7) // 8 * 8
     if at != cmds_end or cmds_end + length > room or any(data[cmds_end:cmds_end + length]):
         raise HandoverError("The app's executable has no room for the sign-in library.")
-    command = struct.pack("<6I", LC_LOAD_WEAK_DYLIB, length, 24, 2, 0x10000, 0x10000) + raw
+    command = struct.pack("<2I", kind_added, length) + fields + raw
     command += b"\0" * (length - len(command))
     data[cmds_end:cmds_end + length] = command
     struct.pack_into("<I", data, start + 16, count + 1)
@@ -122,9 +124,13 @@ def _add_to_slice(data, start, end, path):
     return True
 
 
-def add_library(executable, path):
+def add_library(executable, path, weak=True):
     """The executable (bytes) with the library added to every 64-bit slice,
-    and whether anything changed."""
+    and whether anything changed. Not `weak`: the app doesn't open without it."""
+    return add_command(executable, LC_LOAD_WEAK_DYLIB if weak else 0xC, struct.pack("<4I", 24, 2, 0x10000, 0x10000), path)
+
+
+def add_command(executable, kind, fields, path):
     data = bytearray(executable)
     if len(data) >= 8 and struct.unpack_from(">I", data, 0)[0] == FAT_MAGIC:
         count = min(struct.unpack_from(">I", data, 4)[0], 16)
@@ -134,9 +140,9 @@ def add_library(executable, path):
             if offset + size > len(data):
                 raise HandoverError("The app's executable is cut short.")
             if _u32(data, offset) == MH_MAGIC_64:
-                added |= _add_to_slice(data, offset, offset + size, path)
+                added |= _add_to_slice(data, offset, offset + size, path, kind, fields)
         return bytes(data), added
-    added = _add_to_slice(data, 0, len(data), path)
+    added = _add_to_slice(data, 0, len(data), path, kind, fields)
     return bytes(data), added
 
 
@@ -189,8 +195,8 @@ def sidestore_settings(server, serial):
         "menuAnisetteURL": server if server in SIDESTORE_SERVERS else SIDESTORE_FALLBACK,
         "useOnDeviceAnisette": False,
         "disableAnisetteRotation": True,
-        "customAnisetteClientInfo": CLIENT_INFO,
-        "customAnisetteUserAgent": USER_AGENT,
+        "customAnisetteClientInfo": client_config.get("clientInfo") or CLIENT_INFO,
+        "customAnisetteUserAgent": client_config.get("userAgent") or USER_AGENT,
         # The one the identity has, or Apple takes it for another device.
         "customAnisetteSerialNumber": serial,
     }

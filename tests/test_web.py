@@ -128,7 +128,7 @@ class PageServerTests(unittest.TestCase):
                 "pairing", "tunnel", "developer_mode", "account", "apps",
                 "signin", "apps_error", "job", "ready", "capabilities",
                 "version", "catalog", "last_install", "notice", "certificates", "sign_in_apps", "vpn",
-                "check_updates", "update", "lists",
+                "check_updates", "update", "lists", "accounts", "anisette", "client_config", "ios", "direct", "jit", "location", "options",
             },
         )
         self.assertEqual(set(snapshot["pairing"]), {"status", "code", "message", "attempt", "reason"})
@@ -168,7 +168,8 @@ class PageServerTests(unittest.TestCase):
                 "setting.sign-in-apps": {"action": action, "on": False},
                 "setting.check-updates": {"action": action, "on": False},
             }.get(action) or {"action": action, **{
-                k: False if kind is bool else {} if kind is dict else "x" for k, kind in FIELDS.get(action, {}).items()}}
+                k: False if kind is bool else {} if kind in (dict, "config", "changes") else [["a", "b"]] if kind == "pairs" else [] if kind == "ids" else 1 if kind == "number" else [[1, 2], [3, 4]] if kind == "points" else "x"
+                for k, kind in FIELDS.get(action, {}).items()}}
             request = Request(
                 server.url + "action",
                 data=json.dumps(payload).encode(),

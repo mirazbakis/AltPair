@@ -17,12 +17,14 @@ import time
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import Request, urlopen
 
-from . import languages, uploads
+from . import accounts, anisette_settings, client_config, customize, languages, maps, more, routes, sources, uploads
 from . import state as disk_state
+from .device import jit, jsjit, lockdown
 from .page import PAGE
+from .pairing import imported
 
 
 def _version():
@@ -52,6 +54,13 @@ ALLOWED_ACTIONS = frozenset({
 OPTIONS = "options"
 FIELDS = {
     "theme.set": {"theme": 16},
+    "account.use": {"email": 320},
+    "account.forget": {"email": 320},
+    "anisette.server": {"server": 2048},
+    "config.save": {"values": "config"},
+    "cert.import": {"file": 64, "password": 400},
+    "pairing.import": {"file": 64},
+    "app.update": {"bundle_id": 256},
     "account.sign-in": {"email": 320, "password": 4096},
     "account.answer": {"answer": 64},
     "account.choose-team": {"team_id": 128},
@@ -63,12 +72,70 @@ FIELDS = {
     "apps.refresh": {"bundle_id": 256},
     "app.remove": {"bundle_id": 256},
     "app.jit": {"bundle_id": 256},
+    "jit.open": {"bundle_id": 256, "folder": 300},
+    "jit.script": {"bundle_id": 256, "script": 80},
+    "jit.pin": {"bundle_id": 256, "on": bool},
+    "jit.remove-script": {"script": 80},
+    "logs.start": {"process": 100, "errors": bool},
+    "app.open": {"bundle_id": 256},
+    "app.delete": {"bundle_id": 256},
+    "app.note": {"bundle_id": 256, "text": 200},
+    "app.deactivate": {"bundle_id": 256},
+    "app.activate": {"bundle_id": 256},
+    "app.put-back": {"bundle_id": 256},
+    "history.again": {"at": "number"},
+    "crash.delete": {"file": 300},
+    "pairing.place": {"bundle_id": 256, "path": 300},
+    "sidestore.fix": {"bundle_id": 256},
+    "source.install-many": {"apps": "pairs"},
+    "setting.flag": {"key": 32, "on": bool},
+    "setting.color": {"hex": 6},
+    "setting.certificate-name": {"name": 40},
+    "capability.set": {"ids": "ids", "on": bool},
+    "backup.restore": {"file": 64},
+    "report.show": {"text": 4000},
+    "report.open": {"text": 4000},
+    "ipa.delete": {"file": 200},
+    "ipa.look": {"file": 200},
+    "files.list": {"path": 1000},
+    "files.delete": {"path": 1000},
+    "customize.share": {"changes": "changes"},
+    "customize.export": {"file": 64, OPTIONS: dict},
+    "jit.stop": {"bundle_id": 256},
+    "ipa.inspect": {"file": 64},
     "app.backup": {"bundle_id": 256},
     "app.restore": {"bundle_id": 256, "file": 64},
     "app.skip-update": {"bundle_id": 256, "version": 64},
     "job.answer": {"answer": 200},
     "cert.revoke": {"serial": 128},
     "appid.delete": {"id": 128},
+    "other.pair": {"address": 64},
+    "other.forget": {"id": 32},
+    "other.install": {"id": 32, "address": 64, "port": 5, "email": 320, "password": 4096, "key": 64, "file": 64,
+                      "name": 200, OPTIONS: dict},
+    "location.simulate": {"lat": "number", "lon": "number"},
+    "location.drive": {"speed": "number", "end": 16},
+    "location.pause": {"on": bool},
+    "location.stop-after": {"minutes": "number"},
+    "location.drift": {"on": bool},
+    "location.search": {"words": 200},
+    "location.plan": {"stops": "points", "on_foot": bool},
+    "place.save": {"name": 60, "lat": "number", "lon": "number"},
+    "place.rename": {"id": 32, "name": 60},
+    "place.remove": {"id": 32},
+    "appid.add": {"identifier": 155, "name": 60},
+    "appid.profile": {"id": 128},
+    "appid.groups": {"id": 128},
+    "appid.set-groups": {"id": 128, "groups": "ids"},
+    "group.add": {"identifier": 155, "name": 60},
+    "group.rename": {"id": 128, "name": 60},
+    "group.delete": {"id": 128},
+    "device.add": {"udid": 60, "name": 60},
+    "device.rename": {"id": 128, "name": 60},
+    "device.remove": {"id": 128},
+    "profile.save": {"uuid": 64},
+    "profile.remove": {"uuid": 64},
+    "source.app": {"link": 2048, "bundle_id": 256},
     "crash.open": {"file": 300},
     "source.add": {"link": 2048},
     "source.remove": {"link": 2048},
@@ -78,6 +145,11 @@ FIELDS = {
 }
 ALLOWED_ACTIONS = ALLOWED_ACTIONS | frozenset(FIELDS) | frozenset({
     "appid.list", "device.list", "group.list", "crash.list", "source.list", "history.list", "history.clear",
+    "anisette.check", "anisette.reset", "config.ask", "config.reset", "config.export", "jit.list",
+    "profile.list", "location.stop", "location.stop-driving", "location.show", "other.list",
+    "device.info", "device.restart", "devmode.show", "devmode.on", "logs.stop", "logs.clear", "apps.device",
+    "apps.update-all", "health.check", "connection.details", "connection.ask", "backup.make", "log.show", "log.clear",
+    "help.show", "ipa.list", "jit.forget", "news.list",
 })
 # The page's choices for an install, all optional.
 OPTION_FIELDS = {"remove_extensions": bool, "main_profile": bool, "increased_memory": bool, "icon": 64, "name": 60,
@@ -87,6 +159,21 @@ TOKEN_HEADER = "X-AltPair-Token"
 
 
 def _fits(value, kind):
+    if kind == "config":
+        return isinstance(value, dict) and all(
+            k in client_config.NAMES and _fits(v, client_config.MOST) for k, v in value.items())
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= 1e6
+    if kind == "changes":
+        return customize.valid(value)
+    if kind == "pairs":
+        return isinstance(value, list) and 0 < len(value) <= 50 and all(
+            isinstance(p, list) and len(p) == 2 and _fits(p[0], 2048) and _fits(p[1], 256) for p in value)
+    if kind == "points":
+        return isinstance(value, list) and 2 <= len(value) <= 21 and all(
+            isinstance(p, list) and len(p) == 2 and all(_fits(v, "number") for v in p) for p in value)
+    if kind == "ids":
+        return isinstance(value, list) and len(value) <= 100 and all(_fits(v, 128) for v in value)
     return isinstance(value, bool) if kind is bool else isinstance(value, str) and len(value) <= kind
 
 
@@ -96,6 +183,7 @@ def _valid_options(options):
     rest = dict(options)
     tweaks = rest.pop("tweaks", [])
     return (
+        customize.valid(rest.pop("changes", {})) and
         all(k in OPTION_FIELDS and _fits(v, OPTION_FIELDS[k]) for k, v in rest.items())
         and isinstance(tweaks, list) and len(tweaks) <= 20
         and all(isinstance(t, list) and len(t) == 2 and all(_fits(x, 200) for x in t) for t in tweaks)
@@ -186,6 +274,8 @@ class PageState:
         self._hidden_at = 0.0
         self.on_visible = None
         self.icons = None
+        self.location = None
+        self.take_route = None
         self._tunnel_ports = {51820: "starting", 51842: "starting"}
         settings = disk_state.settings()
         last_tab = settings.get("last_tab", "install")
@@ -204,8 +294,9 @@ class PageState:
         self._sign_in_apps = settings.get("sign_in_apps", True) is not False
         self._check_updates = settings.get("check_updates", True) is not False
         self._update = ""
+        self._mock_accounts = ([], "")
         self._signin = {
-            "status": "signed-in" if disk_state.read_bytes("account.plist") else "signed-out",
+            "status": "signed-in" if not self._mock and accounts.default() else "signed-out",
             "email": "",
             "message": "",
             "choices": [],
@@ -300,6 +391,17 @@ class PageState:
         with self._lock:
             self._notice = {"text": str(text)[:600], "ok": bool(ok), "at": time.time()}
 
+    def vpn(self):
+        with self._lock:
+            return self._vpn
+
+    def reload_settings(self):
+        """After a backup was restored."""
+        saved = disk_state.settings()
+        with self._lock:
+            self._sign_in_apps = saved.get("sign_in_apps", True) is not False
+            self._check_updates = saved.get("check_updates", True) is not False
+
     def set_certificates(self, listed):
         with self._lock:
             self._certificates = list(listed)[:20]
@@ -348,6 +450,21 @@ class PageState:
             self._guide_complete = bool(complete)
         disk_state.update_settings({"guide_complete": bool(complete)})
 
+    def set_mock_accounts(self, emails, default):
+        with self._lock:
+            self._mock_accounts = (list(emails), default)
+
+    def mock_accounts(self):
+        with self._lock:
+            return list(self._mock_accounts[0]), self._mock_accounts[1]
+
+    def forget_account_lists(self):
+        """What was loaded for the Apple ID that signed until now."""
+        with self._lock:
+            self._certificates = None
+            for name in ("app-ids", "devices", "groups"):
+                self._lists.pop(name, None)
+
     def set_signin(
         self, status, email="", message="", choices=None, team="", team_name="", retry_after=0
     ):
@@ -381,9 +498,12 @@ class PageState:
             check_updates, update = self._check_updates, self._update
             vpn = self._vpn
         account = {"signed_in": False, "email": ""}
+        saved, chosen = self.mock_accounts()
         try:
             from .apple.gsa import Account
-            saved_account = Account.load()
+            if not self._mock:
+                saved, chosen = accounts.emails(), accounts.default()
+            saved_account = None if self._mock else Account.load()
             if saved_account is not None:
                 account = {"signed_in": True, "email": saved_account.email}
                 if signin["status"] == "signed-out":
@@ -408,6 +528,10 @@ class PageState:
                     "signer": entry.signer,
                     "origin": entry.origin,
                     "original_id": entry.original_id,
+                    "note": entry.note,
+                    "deactivated": entry.deactivated,
+                    "waiting": not entry.deactivated and os.path.isfile(more.saved_data(entry.bundle_id)),
+                    "has_ipa": bool(entry.ipa_path) and os.path.isfile(entry.ipa_path),
                 }
                 for entry in installed()
             ]
@@ -416,6 +540,7 @@ class PageState:
         except (InstallError, OSError, ValueError):
             apps_error = True
         tunnel_ready = vpn == "connected" or any(value == "connected" for value in tunnel.values())
+        direct = not self._mock and lockdown.direct_possible()
         return {
                 "schema": 1,
                 "version": _version(),
@@ -428,6 +553,14 @@ class PageState:
                 "vpn": {"status": vpn},
                 "developer_mode": developer_mode,
                 "account": account,
+                "accounts": [{"email": e, "default": e == chosen} for e in saved],
+                "anisette": {"server": anisette_settings.chosen(), "servers": anisette_settings.servers()},
+                "client_config": client_config.load(),
+                "options": more.options(),
+                "jit": jit.active(),
+                "location": self.location() if self.location else None,
+                "ios": imported.ios_major(),
+                "direct": direct,
                 "signin": signin,
                 "apps": apps,
                 "apps_error": apps_error,
@@ -441,7 +574,7 @@ class PageState:
                 "update": update,
                 "lists": lists,
                 "ready": {
-                    "tunnel": tunnel_ready,
+                    "tunnel": tunnel_ready or direct,
                     "pairing": pairing["status"] == "paired",
                     "developer_mode": developer_mode,
                     "account": account["signed_in"],
@@ -486,20 +619,20 @@ def create_server(state=None, port=0, on_action=None):
         def log_message(self, _format, *_args):
             return
 
-        def _send(self, status, content_type, body):
+        def _send(self, status, content_type, body, keep="no-store"):
             if isinstance(body, str):
                 body = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", keep)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'unsafe-inline'; "
                 "style-src 'unsafe-inline'; connect-src 'self'; "
-                "img-src data:; base-uri 'none'; form-action 'none'; "
+                "img-src 'self' data:; base-uri 'none'; form-action 'none'; "
                 "frame-ancestors 'none'",
             )
             self.end_headers()
@@ -554,6 +687,10 @@ def create_server(state=None, port=0, on_action=None):
                 return "upload"
             if path.startswith(prefix + "/words/"):
                 return "words"
+            if path == prefix + "/shot":
+                return "shot"
+            if path == prefix + "/tile":
+                return "tile"
             return None
 
         def do_GET(self):
@@ -590,6 +727,30 @@ def create_server(state=None, port=0, on_action=None):
                 wanted = unquote(urlsplit(self.path).path.rsplit("/", 1)[1]).split(",")
                 self._send(200, "application/json; charset=utf-8", json.dumps(languages.find(wanted)))
                 return
+            if route == "tile":
+                asked = parse_qs(urlsplit(self.path).query)
+                try:
+                    found = maps.tile(*(int((asked.get(k) or [""])[0]) for k in ("z", "x", "y")))
+                except Exception:
+                    found = None
+                if found:
+                    self._send(200, "image/png", found, "private, max-age=86400")
+                else:
+                    self._send(404, "text/plain; charset=utf-8", "Not found")
+                return
+            if route == "shot":
+                # An <img> can't send the token header: the key in the path stands for it.
+                asked = parse_qs(urlsplit(self.path).query)
+                one = lambda k: (asked.get(k) or [""])[0]
+                try:
+                    found = sources.screenshot(one("link"), one("app"), int(one("n")))
+                except Exception:
+                    found = None
+                if found:
+                    self._send(200, *found)
+                else:
+                    self._send(404, "text/plain; charset=utf-8", "Not found")
+                return
             if route in ("license", "notices"):
                 name = "LICENSE" if route == "license" else "THIRD_PARTY_NOTICES.md"
                 candidates = (
@@ -616,6 +777,34 @@ def create_server(state=None, port=0, on_action=None):
                 length = int(self.headers.get("Content-Length", "0"))
                 if len(parts) != 2:
                     raise ValueError
+                if parts[0] == "config":
+                    # Only read for the page, which saves it when Save is tapped.
+                    if not 0 < length <= uploads.KINDS["config"][1]:
+                        raise uploads.UploadError("That file isn't a client config.")
+                    values = client_config.parse(self.rfile.read(length))
+                    self._send(200, "application/json; charset=utf-8", json.dumps({"config": values}))
+                    return
+                if parts[0] == "route":
+                    if not 0 < length <= routes.LARGEST or state.take_route is None:
+                        raise routes.RouteError("That file has no route altpair can read.")
+                    state.take_route(self.rfile.read(length))
+                    self._send(200, "application/json; charset=utf-8", "{}")
+                    return
+                read = {"source": (4 * uploads.MB, lambda d: sources.add_file(d) or {}),
+                        "preset": (64 * 1024, lambda d: {"changes": customize.read_preset(d)}),
+                        "script": (jsjit.MAX_BYTES, lambda d: {"script": jsjit.add(parts[1], d.decode("utf-8"))})}
+                if parts[0] in read:
+                    most, use = read[parts[0]]
+                    if not 0 < length <= most:
+                        raise uploads.UploadError("That file is too large." if length > most else "That file is empty.")
+                    self._send(200, "application/json; charset=utf-8", json.dumps(use(self.rfile.read(length))))
+                    return
+                if parts[0] == "entitlements":
+                    if not 0 < length <= uploads.KINDS["entitlements"][1]:
+                        raise uploads.UploadError("That file has no entitlements altpair can use.")
+                    found = customize.read_entitlements(self.rfile.read(length))
+                    self._send(200, "application/json; charset=utf-8", json.dumps({"entitlements": found}))
+                    return
                 if parts[0] == "icon":
                     if not 0 < length <= uploads.KINDS["icon"][1]:
                         raise uploads.UploadError("That picture is too large.")
@@ -623,7 +812,8 @@ def create_server(state=None, port=0, on_action=None):
                     name = icons.save_custom_icon(self.rfile.read(length))
                 else:
                     name = uploads.save(parts[0], parts[1], length, self.rfile.read)
-            except (ValueError, OSError, uploads.UploadError) as e:
+            except (ValueError, OSError, uploads.UploadError, client_config.ConfigError,
+                    customize.CustomizeError, routes.RouteError, sources.SourceError) as e:
                 self.close_connection = True
                 self._send(400, "text/plain; charset=utf-8", str(e) or "That file can't be used.")
                 return

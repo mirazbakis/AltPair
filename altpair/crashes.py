@@ -56,6 +56,16 @@ def read(session, name):
         afc.close()
 
 
+def remove(session, names):
+    afc = services.Afc(services.ServiceConn.open(session, COPY))
+    try:
+        for name in names:
+            if parse_name(name) is not None:
+                afc.remove("/" + name)
+    finally:
+        afc.close()
+
+
 def explain(text):
     """{title, advice, error, version} of an .ips: a line about the app, then the crash."""
     head, _, rest = text.partition("\n")

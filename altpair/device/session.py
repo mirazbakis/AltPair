@@ -30,6 +30,7 @@ import os
 import queue
 import selectors
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -38,7 +39,7 @@ import uuid
 from .. import state
 from ..log import line as log
 from ..pairing import mdns, netinfo
-from . import rppairing, tls_psk, xpc
+from . import lockdown, rppairing, tls_psk, xpc
 from .tcp import Reassembler, Stack, TcpError
 
 LOOPBACK = "10.7.0.1"
@@ -71,7 +72,7 @@ class Searching(OpenError):
 
 class NotPaired(OpenError):
     def __str__(self):
-        return "this device no longer accepts altpair's pairing; pair again"
+        return self.args[0] if self.args else "this device no longer accepts altpair's pairing; pair again"
 
 
 def host_uuid():
@@ -293,14 +294,14 @@ def _forget_port():
 SERVICE = "_remotepairing._tcp.local"
 
 
-def advertised_ports(wait=1.0):
-    """The ports this device's mDNSResponder gives for its RemotePairing
+def advertised_ports(wait=1.0, address=""):
+    """The ports this device's (or the one's at `address`) mDNSResponder gives for its RemotePairing
     service (`_remotepairing._tcp`, which StikDebug browses for): a question
     sent as a legacy unicast one (from a port other than 5353, answered to
     it) to this device's own Wi-Fi address, the way the pairing announcement
     reaches mDNSResponder (docs/pairing.md § 4). [] when nothing answers."""
-    wifi = netinfo.discover()["wifi"]
-    if not wifi:
+    address = address or (netinfo.discover()["wifi"] or {}).get("addr")
+    if not address:
         return []
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     ports, instances = [], set()
@@ -309,7 +310,7 @@ def advertised_ports(wait=1.0):
 
         def ask(name, kind):
             s.sendto(mdns.header(0, flags=0, questions=1) + mdns.name(name) + struct.pack(">HH", kind, 1),
-                     (wifi["addr"], mdns.PORT))
+                     (address, mdns.PORT))
 
         ask(SERVICE, mdns.PTR)
         end, asked = time.monotonic() + wait, False
@@ -540,9 +541,34 @@ def _connects(ports, window, rate, wait, silent, answered, done):
 class Tunnel:
     """Pair-verify, createListener, TLS-PSK, CDTunnel, and our TCP stack on
     it. `where`: the RemotePairing service's (host, port), as `endpoint`
-    found it."""
+    found it, or a lockdown.Way: then CoreDeviceProxy carries the CDTunnel."""
 
     def __init__(self, record, where):
+        self.heartbeat = None
+        if isinstance(where, lockdown.Way):
+            self.control = None
+            reader, writer = self._lockdown(where)
+        else:
+            reader, writer = self._remote_pairing(record, where)
+        self._cdtunnel(reader, writer)
+
+    def _lockdown(self, way):
+        try:
+            self.heartbeat = lockdown.Heartbeat(way)
+            stream, self.sock = lockdown.start_service(way, lockdown.CORE_DEVICE_PROXY)
+            self.sock.settimeout(15)
+        except lockdown.Unknown as e:
+            self.close()
+            raise NotPaired(str(e))
+        except (OSError, lockdown.LockdownError, tls_psk.TlsError, ssl.SSLError) as e:
+            self.close()
+            raise OpenError("lockdown: %s" % e)
+        if isinstance(stream, lockdown.Plain):
+            self.close()
+            raise OpenError("lockdown: CoreDeviceProxy offered no encryption")
+        return stream, stream
+
+    def _remote_pairing(self, record, where):
         host, pairing_port = where
         try:
             self.control = rppairing.Control.open(host, pairing_port, record)
@@ -573,6 +599,9 @@ class Tunnel:
             self.control.close()
             raise OpenError("tunnel port %d: %s" % (port, e))
         log("device: TLS-PSK tunnel up on port %d" % port)
+        return reader, writer
+
+    def _cdtunnel(self, reader, writer):
         try:
             request = json.dumps({"mtu": 16000, "type": "clientHandshakeRequest"}, separators=(",", ":")).encode()
             writer.write(b"CDTunnel" + len(request).to_bytes(2, "big") + request)
@@ -613,6 +642,8 @@ class Tunnel:
         self.outgoing = queue.Queue()
         self.stack = Stack(client, server, int(mtu), self.outgoing.put)
         self.closed = False
+        # The reader waits as long as the link is up.
+        self.sock.settimeout(None)
         threading.Thread(target=self._read, args=(reader, rest), daemon=True, name="tunnel-in").start()
         threading.Thread(target=self._write, args=(writer,), daemon=True, name="tunnel-out").start()
 
@@ -656,6 +687,9 @@ class Tunnel:
 
     def close(self):
         self.closed = True
+        if getattr(self, "heartbeat", None) is not None:
+            self.heartbeat.close()
+            self.heartbeat = None
         for c in (getattr(self, "sock", None), getattr(self, "control", None)):
             if c is not None:
                 try:
@@ -666,6 +700,7 @@ class Tunnel:
 
 class Session:
     def __init__(self, record, where):
+        self.where = where
         self.tunnel = Tunnel(record, where)
         try:
             rsd = self.tunnel.stack.connect(self.tunnel.rsd_port)
@@ -677,7 +712,9 @@ class Session:
             self.close()
             raise OpenError("RSD: %s" % e)
         udid = self.properties.get("UniqueDeviceID")
-        self.udid = udid if isinstance(udid, str) and udid else record.peer.udid
+        if not isinstance(udid, str) or not udid:
+            udid = record.peer.udid if record is not None else str(where.record.get("UDID") or "")
+        self.udid = udid
         log("device: RSD lists %d services" % len(self.services))
 
     def close(self):
@@ -694,3 +731,46 @@ class Session:
             return self.tunnel.stack.connect(self.port(names))
         except TcpError as e:
             raise OpenError(str(e)) from e
+
+
+def open_session(progress=lambda pct: None, airplane=False, bounded=lambda f: f()):
+    """A session the way AltLoad opens one: with a lockdown record from this
+    iPhone's own address, with no VPN; else through the loopback VPN, with the
+    RemotePairing record, then the lockdown one (lockdownd refuses that from
+    iOS 26.4). `bounded(f)` runs one attempt under a time limit."""
+    from ..pairing import flow
+    record, locked = flow.load_record(), lockdown.load()
+    if record is None and locked is None:
+        raise NotPaired("This iPhone isn't paired yet. Pair it first.")
+    address = lockdown.local_address() if locked is not None and not override_endpoint() else None
+    if lockdown.worth_trying(address):
+        try:
+            session = bounded(lambda: Session(record, lockdown.Way(locked, address, True)))
+            lockdown.note(address, True)
+            log("device: connected with no VPN")
+            return session
+        except Exception as e:
+            log("device: couldn't connect without the VPN, so it's needed on this network: %s" % e)
+            lockdown.note(address, False)
+    why = route(airplane)
+    if why:
+        raise NoRoute(why)
+    failed = None
+    if record is not None:
+        try:
+            where = endpoint(progress, True)
+            return bounded(lambda: Session(record, where))
+        except Exception as e:
+            if locked is None:
+                raise
+            failed = e
+            log("device: %s; trying the lockdown record through the VPN" % e)
+    host = override_endpoint()[0] if override_endpoint() else LOOPBACK
+    try:
+        return bounded(lambda: Session(record, lockdown.Way(locked, host, False)))
+    except NotPaired:
+        raise
+    except Exception as e:
+        if failed is not None:
+            raise failed
+        raise OpenError("This pairing file needs Wi-Fi or Personal Hotspot from iOS 26.4. Through the VPN: %s" % e)

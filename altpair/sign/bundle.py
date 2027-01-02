@@ -85,9 +85,10 @@ class Plan:
     extra Info.plist keys by bundle dir (ALTAppGroups, ALTCertificateID…);
     `add_files`: [(path, bytes)] to add or replace."""
 
-    def __init__(self, identity, bundles=None, info_edits=None, add_files=None):
+    def __init__(self, identity, bundles=None, info_edits=None, add_files=None, hide_profile=False):
         self.identity, self.bundles = identity, bundles or {}
         self.info_edits, self.add_files = info_edits or {}, add_files or []
+        self.hide_profile = hide_profile        # the iPhone gets the profiles apart from the app
 
 
 def archive(path):
@@ -710,7 +711,10 @@ def _sign(ipa, plan, packing, progress):
         level = [b for b in bundles if b.depth() == depth]
         for b in level:
             s = plan.bundles.get(b.dir)
-            if s:
+            if s and plan.hide_profile:
+                if ipa.files.pop(b.dir + "/embedded.mobileprovision", None):
+                    ipa.order.remove(b.dir + "/embedded.mobileprovision")
+            elif s:
                 ipa.put(b.dir + "/embedded.mobileprovision", s.profile)
         # Loose Mach-O files (dylibs, helpers) of these bundles.
         loose = []
